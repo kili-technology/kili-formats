@@ -105,11 +105,15 @@ def exported_jobs(json_interface: Optional[Dict], label_format: LayoutFormat) ->
     return jobs_with_tools(json_interface, _FORMAT_TOOLS[label_format])
 
 
+# The fields an asset's labels are fetched in as a list, beside `latestLabel`
+_LABEL_LISTS = ("latestLabels", "labels")
+
+
 def labels_of(asset: Dict) -> List[Dict]:
     """The labels of an asset an export writes, whichever its query fetched: the latest, the latest
     per step or per labeler, or all of them."""
     labels = [asset["latestLabel"]] if asset.get("latestLabel") else []
-    for field in ("latestLabels", "labels"):
+    for field in _LABEL_LISTS:
         labels += [label for label in asset.get(field) or [] if label is not None]
     return labels
 
@@ -126,7 +130,7 @@ def one_asset_per_label(asset: Dict) -> List[Dict]:
     labels = labels_of(asset)
     return [
         {
-            **{key: value for key, value in asset.items() if key not in ("latestLabels", "labels")},
+            **{key: value for key, value in asset.items() if key not in _LABEL_LISTS},
             "latestLabel": label,
         }
         for label in labels
@@ -279,8 +283,6 @@ ONTOLOGY_VERSION_FIELD = "ontologyVersion"
 # The labels an export writes: those of every ontology version, or of the project's current one
 OntologyVersionFilter = Literal["all", "current"]
 
-_LABEL_LISTS = ("latestLabels", "labels")
-
 
 def ontology_file(number: int) -> str:
     """The file an export writes the ontology of version `number` to, from the archive's root."""
@@ -288,9 +290,15 @@ def ontology_file(number: int) -> str:
 
 
 def label_ontology_version(label: Dict) -> Optional[int]:
-    """The ontology version a fetched label was made with: none for a label made before ontology
+    """The ontology version a label was made with, none for a label made before ontology
+    versioning: read from the field the API gives it in, or from the one `write_ontology_versions`
+    left it in. A label fetched without its version raises: it is not one made before
     versioning."""
-    return label.get(RECORDED_ONTOLOGY_VERSION_FIELD)
+    if RECORDED_ONTOLOGY_VERSION_FIELD in label:
+        return label[RECORDED_ONTOLOGY_VERSION_FIELD]
+    if ONTOLOGY_VERSION_FIELD in label:
+        return label[ONTOLOGY_VERSION_FIELD]
+    raise KeyError(f"A label was fetched without its `{RECORDED_ONTOLOGY_VERSION_FIELD}`")
 
 
 def keep_labels_of_version(asset: Dict, number: int) -> bool:
@@ -312,9 +320,8 @@ def keep_labels_of_version(asset: Dict, number: int) -> bool:
 def write_ontology_versions(asset: Dict) -> None:
     """Names, in place, the ontology version of each label of the asset as an export in the Kili
     format writes it: `ontologyVersion`, null for a label made before versioning."""
-    holders = [asset.get("latestLabel"), *(asset.get("latestLabels") or [])]
-    for label in [*holders, *(asset.get("labels") or [])]:
-        if label is not None and ONTOLOGY_VERSION_FIELD not in label:
+    for label in labels_of(asset):
+        if ONTOLOGY_VERSION_FIELD not in label:
             label[ONTOLOGY_VERSION_FIELD] = label.pop(RECORDED_ONTOLOGY_VERSION_FIELD, None)
 
 
@@ -373,6 +380,25 @@ def ontology_manifest(
         },
         indent=4,
     )
+
+
+def ontology_files(
+    versions: OntologyVersions,
+    snapshots: Dict[int, Union[str, Dict]],
+    current_version: int,
+    version_filter: OntologyVersionFilter = "all",
+) -> Dict[str, str]:
+    """Every file of an export's ontology versions, by its path from the archive's root: the
+    ontology of each version its labels were made with, from the interfaces fetched by version
+    number (`snapshots`), and their manifest. A version without its interface raises."""
+    missing = [number for number in versions.numbers if number not in snapshots]
+    if missing:
+        raise ValueError(f"No ontology found for the versions {missing}")
+    files = {
+        ontology_file(number): ontology_snapshot(snapshots[number]) for number in versions.numbers
+    }
+    files[ONTOLOGY_MANIFEST_FILE] = ontology_manifest(versions, current_version, version_filter)
+    return files
 
 
 class YoloFolder(NamedTuple):

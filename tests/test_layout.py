@@ -14,10 +14,12 @@ from kili_formats.layout import (
     image_filename,
     keep_labels_of_version,
     label_frame_count,
+    label_ontology_version,
     label_suffix,
     labels_of,
     one_asset_per_label,
     ontology_file,
+    ontology_files,
     ontology_manifest,
     ontology_snapshot,
     readme,
@@ -449,6 +451,30 @@ def test_writing_the_ontology_versions_twice_keeps_them():
     assert asset["latestLabel"]["ontologyVersion"] == 2
 
 
+def test_a_label_fetched_without_its_ontology_version_is_not_one_made_before_versioning():
+    without_a_version = {"jsonResponse": {}}
+
+    with pytest.raises(KeyError, match="recordedOntologyVersion"):
+        label_ontology_version(without_a_version)
+    with pytest.raises(KeyError):
+        OntologyVersions().add({"labels": [without_a_version]})
+    with pytest.raises(KeyError):
+        keep_labels_of_version({"latestLabel": without_a_version}, 1)
+
+
+def test_the_ontology_version_of_a_label_is_still_read_once_written_for_the_export():
+    asset = {"latestLabel": _label(3), "labels": [_label(None)]}
+    write_ontology_versions(asset)
+    versions = OntologyVersions()
+
+    versions.add(asset)
+
+    assert versions.labels == {3: 1}
+    assert versions.pre_versioning_labels == 1
+    assert keep_labels_of_version(asset, 3) is True
+    assert asset["labels"] == []
+
+
 def test_the_ontology_versions_count_the_labels_of_each_and_those_made_before_versioning():
     versions = OntologyVersions()
 
@@ -504,3 +530,32 @@ def test_an_ontology_file_holds_the_interface_whether_fetched_as_a_string_or_par
     assert json.loads(ontology_snapshot(interface)) == {
         "jobs": {"JOB": {"mlTask": "CLASSIFICATION"}}
     }
+
+
+def test_the_files_of_the_ontology_versions_are_the_ontology_of_each_and_their_manifest():
+    versions = OntologyVersions()
+    versions.add({"labels": [_label(3), _label(1), _label(None)]})
+    snapshots = {1: '{"jobs": {"OLD": {}}}', 3: {"jobs": {"NEW": {}}}, 2: '{"jobs": {}}'}
+
+    files = ontology_files(versions, snapshots, 3, "current")
+
+    assert list(files) == [
+        "ontologies/ontology_v1.json",
+        "ontologies/ontology_v3.json",
+        "ontologies/manifest.json",
+    ]
+    assert json.loads(files["ontologies/ontology_v1.json"]) == {"jobs": {"OLD": {}}}
+    assert json.loads(files["ontologies/ontology_v3.json"]) == {"jobs": {"NEW": {}}}
+    assert files["ontologies/manifest.json"] == ontology_manifest(versions, 3, "current")
+
+
+def test_the_files_of_an_export_with_no_label_are_its_manifest_alone():
+    assert list(ontology_files(OntologyVersions(), {}, 2)) == ["ontologies/manifest.json"]
+
+
+def test_a_version_without_its_ontology_is_refused():
+    versions = OntologyVersions()
+    versions.add({"labels": [_label(1), _label(2)]})
+
+    with pytest.raises(ValueError, match=r"versions \[2\]"):
+        ontology_files(versions, {1: "{}"}, 2)
