@@ -12,16 +12,22 @@ def convert_from_kili_to_llm_static_or_dynamic_format(
     annotations: List[Dict], chat_items: List[Dict], jobs: Dict
 ) -> ConversationLabel:
     formatted_label = {JobLevel.COMPLETION: {}, JobLevel.CONVERSATION: {}, JobLevel.ROUND: {}}
+    # A sub-job's answer has a path: it sits under its parent's answer, never as a job of its own.
+    root_annotations = [
+        _with_sub_jobs(annotation, annotations)
+        for annotation in annotations
+        if not annotation.get("path")
+    ]
 
     for job_name, job in jobs.items():
         job_level = job.get("level", DEFAULT_JOB_LEVEL)
 
         if job_level == JobLevel.COMPLETION:
-            job_label = format_completion_job(job_name, annotations, chat_items)
+            job_label = format_completion_job(job_name, root_annotations, chat_items)
         elif job_level == JobLevel.CONVERSATION:
-            job_label = format_conversation_job(job_name, annotations)
+            job_label = format_conversation_job(job_name, root_annotations)
         elif job_level == JobLevel.ROUND:
-            job_label = format_round_job(job_name, annotations, chat_items)
+            job_label = format_round_job(job_name, root_annotations, chat_items)
         else:
             raise ValueError(f"Unknown job level: {job_level}")
 
@@ -29,6 +35,24 @@ def convert_from_kili_to_llm_static_or_dynamic_format(
             formatted_label[job_level][job_name] = job_label
 
     return cast(ConversationLabel, formatted_label)
+
+
+def _with_sub_jobs(annotation: Dict, annotations: List[Dict]) -> Dict:
+    """The annotation, the answers to its sub-jobs nested in its value under `children`, by job.
+
+    A sub-job's answer names its parent's id in the last entry of its path.
+    """
+    children = {
+        child["job"]: _with_sub_jobs(child, annotations)["annotationValue"]
+        for child in annotations
+        if child.get("path") and child["path"][-1][0] == annotation.get("id")
+    }
+    if not children:
+        return annotation
+    return {
+        **annotation,
+        "annotationValue": {**annotation["annotationValue"], "children": children},
+    }
 
 
 def format_completion_job(job_name: str, annotations: List[Dict], chat_items: List[Dict]) -> Dict:
