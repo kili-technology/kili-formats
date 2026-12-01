@@ -22,6 +22,10 @@ from .fakes.llm_static import (
     llm_static_annotations,
     llm_static_chat_items,
     llm_static_expected_result,
+    llm_static_sub_job_annotations,
+    llm_static_sub_job_chat_items,
+    llm_static_sub_job_expected_result,
+    llm_static_sub_job_jobs,
 )
 
 
@@ -43,6 +47,16 @@ def test_convert_from_kili_to_llm_static_format():
     )
 
     assert formatted_label == llm_static_expected_result
+
+
+def test_convert_from_kili_to_llm_static_format_nests_sub_jobs_under_their_parent():
+    """A sub-job's answers sit under its parent's answer, at any depth, never as a job of their own."""
+
+    formatted_label = convert_from_kili_to_llm_static_or_dynamic_format(
+        llm_static_sub_job_annotations, llm_static_sub_job_chat_items, llm_static_sub_job_jobs
+    )
+
+    assert formatted_label == llm_static_sub_job_expected_result
 
 
 def test_convert_from_kili_to_llm_rlhf_format():
