@@ -233,6 +233,28 @@ def test_kili_convert_to_pixel_coords_pdf_older_fragments():
     assert short_page_array["boundingPoly"][0]["vertices"] == [rectangle(250, 1500, 500, 1750)]
 
 
+def test_kili_convert_to_pixel_coords_pdf_fragments_with_polys_or_boundingpoly_alone():
+    """The oldest fragments may hold only one of polys and boundingPoly: it gets its vertices,
+    and a page without a size is reported as for the others."""
+    on_page_2 = rectangle(0.25, 0.125, 0.5, 0.25)
+    fragments = [
+        {"pageNumber": 2, "polys": [{"normalizedVertices": [on_page_2]}]},
+        {"boundingPoly": [{"normalizedVertices": [on_page_2]}], "pageNumberArray": [2]},
+    ]
+    asset = pdf_asset_with_fragments(copy.deepcopy(fragments), _PAGE_RESOLUTIONS)
+
+    convert_to_pixel_coords(asset, pdf_project)
+
+    polys_alone, bounding_poly_alone = _pdf_fragments(asset)
+    assert polys_alone["polys"][0]["vertices"] == [rectangle(250, 250, 500, 500)]
+    assert bounding_poly_alone["boundingPoly"][0]["vertices"] == [rectangle(250, 250, 500, 500)]
+    with pytest.raises(MissingPageSizesError) as raised:
+        convert_to_pixel_coords(
+            pdf_asset_with_fragments(fragments, _PAGE_RESOLUTIONS[:1]), pdf_project
+        )
+    assert raised.value.page_numbers == [2]
+
+
 def test_kili_convert_to_pixel_coords_text():
     """Test the conversion of coordinates from normalized to pixel values for PDF files."""
     scaled_asset = convert_to_pixel_coords(text_asset, text_project, normalized_coordinates=False)
@@ -294,7 +316,8 @@ def test_kili_convert_to_pixel_coords_without_resolution_and_no_shape_needs_none
 
 @pytest.mark.parametrize(
     ("asset", "project"),
-    [(image_asset, image_project), (video_asset, video_project)],
+    # copies taken at import, before other tests convert the fakes in place
+    [(copy.deepcopy(image_asset), image_project), (copy.deepcopy(video_asset), video_project)],
     ids=["image", "video"],
 )
 def test_kili_convert_to_pixel_coords_in_normalized_coordinates_needs_no_resolution(asset, project):
@@ -305,6 +328,33 @@ def test_kili_convert_to_pixel_coords_in_normalized_coordinates_needs_no_resolut
     convert_to_pixel_coords(asset, project, normalized_coordinates=True)
 
     assert asset == expected
+
+
+# A copy taken at import, before test_kili_convert_to_pixel_coords_image_rotated converts the fake
+_IMAGE_ASSET_ROTATED = copy.deepcopy(image_asset_rotated)
+
+
+def test_kili_convert_to_pixel_coords_in_normalized_coordinates_unrotates_without_resolution():
+    """normalized_coordinates=True unrotates a rotated image's boxes, with or without its
+    resolution."""
+    sized = convert_to_pixel_coords(
+        copy.deepcopy(_IMAGE_ASSET_ROTATED), image_project, normalized_coordinates=True
+    )
+    unsized = convert_to_pixel_coords(
+        _without_resolution(_IMAGE_ASSET_ROTATED, None), image_project, normalized_coordinates=True
+    )
+
+    def boxes(asset):
+        return [
+            annotation["boundingPoly"]
+            for annotation in asset["latestLabel"]["jsonResponse"]["OBJECT_DETECTION_JOB"][
+                "annotations"
+            ]
+            if "boundingPoly" in annotation
+        ]
+
+    assert boxes(unsized) == boxes(sized)
+    assert boxes(unsized) != boxes(_IMAGE_ASSET_ROTATED)
 
 
 def _without_resolution(asset, resolution):

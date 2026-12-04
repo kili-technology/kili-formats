@@ -33,8 +33,9 @@ def scale_normalized_vertices_pdf_annotation(annotation: Dict, asset: Dict, **kw
 
     # The k-th ring of polys[0].normalizedVertices is on page pageNumberArray[k], else on the
     # oldest labels' scalar pageNumber, else on page 1, as the backend reads it;
-    # boundingPoly pairs its rings with boundingPolyPageNumberArray the same way.
-    if "polys" in annotation and "boundingPoly" in annotation:
+    # boundingPoly pairs its rings with boundingPolyPageNumberArray the same way. The oldest
+    # labels may hold only one of polys and boundingPoly.
+    if "polys" in annotation or "boundingPoly" in annotation:
         page_sizes = {
             page_resolution["pageNumber"]: (page_resolution["width"], page_resolution["height"])
             for page_resolution in asset.get("pageResolutions") or []
@@ -42,9 +43,9 @@ def scale_normalized_vertices_pdf_annotation(annotation: Dict, asset: Dict, **kw
         page_numbers = annotation.get("pageNumberArray") or []
         default_page = annotation.get("pageNumber") or 1
         polygons = [
-            *_paged_polygons(annotation["polys"], page_numbers, default_page),
+            *_paged_polygons(annotation.get("polys") or [], page_numbers, default_page),
             *_paged_polygons(
-                annotation["boundingPoly"],
+                annotation.get("boundingPoly") or [],
                 annotation.get("boundingPolyPageNumberArray") or page_numbers,
                 default_page,
             ),
