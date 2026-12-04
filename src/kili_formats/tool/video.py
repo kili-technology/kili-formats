@@ -1,6 +1,6 @@
 from typing import Dict
 
-from kili_formats.exceptions import NotCompatibleOptions
+from kili_formats.exceptions import MissingResolutionError
 from kili_formats.media.common import get_asset_dimensions, scale_all_vertices
 from kili_formats.tool.base import reverse_rotation_vertices
 
@@ -8,22 +8,20 @@ from kili_formats.tool.base import reverse_rotation_vertices
 def scale_normalized_vertices_image_video_annotation(
     annotation: Dict, asset: Dict, **kwargs
 ) -> None:
-    """Scale normalized vertices of an image/video object detection annotation."""
-    try:
-        width, height = get_asset_dimensions(asset)
-    except (KeyError, TypeError):
-        return
+    """Scale normalized vertices of an image/video object detection annotation.
 
+    In pixel coordinates (normalized_vertices falsy), an asset without a resolution raises
+    MissingResolutionError; in normalized coordinates, its annotation is left as it is.
+    """
     rotation = kwargs.get("rotation", 0)
     normalized_vertices = kwargs.get("normalized_vertices", True)
 
-    ## /!\ this was only in the SDK to be tested with application
-    if not normalized_vertices and ("resolution" not in asset or asset["resolution"] is None):
-        raise NotCompatibleOptions(
-            "Image and video labels export with absolute coordinates require `resolution` in the"
-            " asset. Please use `kili.update_properties_in_assets(resolution_array=...)` to update"
-            " the resolution of your asset.`"
-        )
+    try:
+        width, height = get_asset_dimensions(asset)
+    except (KeyError, TypeError) as error:
+        if not normalized_vertices:
+            raise MissingResolutionError() from error
+        return
 
     # bbox, segmentation, polygons
     if "boundingPoly" in annotation and normalized_vertices:

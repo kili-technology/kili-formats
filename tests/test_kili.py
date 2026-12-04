@@ -1,6 +1,13 @@
+import copy
+
 import pytest
 
-from kili_formats.exceptions import MissingPageSizesError, NotCompatibleOptions
+from kili_formats.exceptions import (
+    MissingAssetSizeError,
+    MissingPageSizesError,
+    MissingResolutionError,
+    NotCompatibleOptions,
+)
 from kili_formats.kili import convert_to_pixel_coords
 from src.kili_formats.tool.annotations_to_json_response import (
     AnnotationsToJsonResponseConverter,
@@ -240,6 +247,59 @@ def test_kili_convert_to_pixel_coords_video():
     """Test the conversion of coordinates from normalized to pixel values for video files."""
     scaled_asset = convert_to_pixel_coords(video_asset, video_project, normalized_coordinates=False)
     assert scaled_asset == video_project_asset_unnormalized
+
+
+@pytest.mark.parametrize(
+    ("asset", "project"),
+    [(image_asset, image_project), (video_asset, video_project)],
+    ids=["image", "video"],
+)
+@pytest.mark.parametrize("resolution", [None, "missing"])
+def test_kili_convert_to_pixel_coords_without_resolution_raises(asset, project, resolution):
+    """An image or a video nobody opened may have no resolution: its shapes cannot be scaled."""
+    asset = _without_resolution(asset, resolution)
+
+    with pytest.raises(MissingResolutionError, match="update_properties_in_assets") as raised:
+        convert_to_pixel_coords(asset, project, normalized_coordinates=False)
+
+    assert isinstance(raised.value, MissingAssetSizeError)
+    assert isinstance(raised.value, NotCompatibleOptions)
+
+
+def test_kili_convert_to_pixel_coords_without_resolution_and_no_shape_needs_none():
+    """An image label with no object detection annotation has nothing to scale."""
+    asset = _without_resolution(image_asset, None)
+    asset["latestLabel"]["jsonResponse"] = {"CLASSIFICATION_JOB": {"categories": [{"name": "A"}]}}
+
+    convert_to_pixel_coords(asset, image_project, normalized_coordinates=False)
+
+    assert asset["latestLabel"]["jsonResponse"] == {
+        "CLASSIFICATION_JOB": {"categories": [{"name": "A"}]}
+    }
+
+
+@pytest.mark.parametrize(
+    ("asset", "project"),
+    [(image_asset, image_project), (video_asset, video_project)],
+    ids=["image", "video"],
+)
+def test_kili_convert_to_pixel_coords_in_normalized_coordinates_needs_no_resolution(asset, project):
+    """normalized_coordinates=True exports an asset without a resolution, normalized only."""
+    asset = _without_resolution(asset, None)
+    expected = copy.deepcopy(asset)
+
+    convert_to_pixel_coords(asset, project, normalized_coordinates=True)
+
+    assert asset == expected
+
+
+def _without_resolution(asset, resolution):
+    asset = copy.deepcopy(asset)
+    if resolution == "missing":
+        del asset["resolution"]
+    else:
+        asset["resolution"] = resolution
+    return asset
 
 
 def test_kili_convert_to_pixel_coords_image_rotated():
