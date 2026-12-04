@@ -272,6 +272,23 @@ def readme(
     )
 
 
+# Why a PDF asset is left out of an export in pixel coordinates, and what the user can do
+PAGE_SIZES_NOT_STORED = (
+    "with their page sizes not stored in Kili",
+    "Kili stores the page sizes of a PDF when it is first opened: open each of these assets once"
+    " in Kili, then export again.",
+)
+
+
+def left_out_note(external_ids: Sequence[str], reason: str, advice: str) -> List[str]:
+    """The README's note on the assets an export left out for `reason`, each on a line of its
+    own; none when no asset was left out."""
+    if not external_ids:
+        return []
+    count = f"{len(external_ids)} asset{'s' if len(external_ids) > 1 else ''}"
+    return [f"Left out, {reason} ({count}). {advice}\n" + "\n".join(f"- {e}" for e in external_ids)]
+
+
 # An export of a project with ontology versions writes, in a folder of its own, the ontology of each
 # version its labels were made with and a manifest of them
 ONTOLOGIES_FOLDER = "ontologies"
