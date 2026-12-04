@@ -3,9 +3,11 @@ from datetime import datetime
 
 import pytest
 
+from kili_formats.exceptions import MissingPageSizesError, MissingResolutionError
 from kili_formats.layout import (
     ONTOLOGY_MANIFEST_FILE,
     PAGE_SIZES_NOT_STORED,
+    RESOLUTION_NOT_STORED,
     LabelFile,
     OntologyVersions,
     YoloFolder,
@@ -25,6 +27,7 @@ from kili_formats.layout import (
     ontology_manifest,
     ontology_snapshot,
     readme,
+    size_not_stored,
     video_metadata,
     with_annotation_types,
     write_ontology_versions,
@@ -411,6 +414,11 @@ def test_one_asset_left_out_is_counted_in_the_singular():
 
 def test_no_asset_left_out_writes_no_note():
     assert not left_out_note([], "for a reason", "Do this.")
+
+
+def test_an_asset_without_its_size_is_left_out_for_the_size_it_lacks():
+    assert size_not_stored(MissingPageSizesError([2])) == PAGE_SIZES_NOT_STORED
+    assert size_not_stored(MissingResolutionError()) == RESOLUTION_NOT_STORED
 
 
 def _label(version, **extra):

@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Dict, List, Literal, NamedTuple, Optional, Sequence, Tuple, Union
 
+from kili_formats.exceptions import MissingAssetSizeError, MissingPageSizesError
 from kili_formats.format.yolo import (
     convert_from_kili_to_yolo_format,
     get_category_full_name,
@@ -272,12 +273,25 @@ def readme(
     )
 
 
-# Why a PDF asset is left out of an export in pixel coordinates, and what the user can do
+# Why an asset is left out of an export in pixel coordinates, and what the user can do: a PDF
+# without its page sizes, an image or a video without its resolution
 PAGE_SIZES_NOT_STORED = (
     "with their page sizes not stored in Kili",
     "Kili stores the page sizes of a PDF when it is first opened: open each of these assets once"
     " in Kili, then export again.",
 )
+RESOLUTION_NOT_STORED = (
+    "with no stored resolution",
+    "An asset's resolution is stored when it is first opened in Kili: open these assets, then"
+    " export again.",
+)
+
+
+def size_not_stored(error: MissingAssetSizeError) -> Tuple[str, str]:
+    """Why an asset whose conversion raised `error` is left out, and what the user can do."""
+    if isinstance(error, MissingPageSizesError):
+        return PAGE_SIZES_NOT_STORED
+    return RESOLUTION_NOT_STORED
 
 
 def left_out_note(external_ids: Sequence[str], reason: str, advice: str) -> List[str]:
