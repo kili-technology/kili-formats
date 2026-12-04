@@ -119,7 +119,8 @@ def test_kili_convert_to_pixel_coords_pdf_on_a_page_without_size():
 
 
 def test_kili_convert_to_pixel_coords_pdf_older_fragments():
-    """Older fragments: one flat ring per polygon, a scalar pageNumber, or a short page array."""
+    """Older fragments: one flat ring per polygon, a scalar pageNumber, a short page array, no
+    boundingPolyPageNumberArray, or no ring at all."""
     on_page_1 = rectangle(0.25, 0.75, 0.5, 0.875)
     on_page_2 = rectangle(0.25, 0.125, 0.5, 0.25)
     asset = pdf_asset_with_fragments(
@@ -142,22 +143,30 @@ def test_kili_convert_to_pixel_coords_pdf_older_fragments():
                 "polys": [{"normalizedVertices": [on_page_1, on_page_1]}],
                 "pageNumberArray": [2],
             },
+            {
+                "boundingPoly": [{"normalizedVertices": []}],
+                "pageNumberArray": [],
+                "polys": [{"normalizedVertices": []}],
+            },
         ],
         _PAGE_RESOLUTIONS,
     )
 
     convert_to_pixel_coords(asset, pdf_project)
 
-    one_ring_per_polygon, scalar_page_number, short_page_array = _pdf_fragments(asset)
-    assert [polygon["vertices"] for polygon in one_ring_per_polygon["polys"]] == [
-        rectangle(150, 600, 300, 700),
-        rectangle(250, 250, 500, 500),
-    ]
+    one_ring_per_polygon, scalar_page_number, short_page_array, no_ring = _pdf_fragments(asset)
+    for key in ("polys", "boundingPoly"):
+        assert [polygon["vertices"] for polygon in one_ring_per_polygon[key]] == [
+            rectangle(150, 600, 300, 700),
+            rectangle(250, 250, 500, 500),
+        ]
+        assert no_ring[key][0]["vertices"] == []
     assert scalar_page_number["polys"][0]["vertices"] == [rectangle(250, 250, 500, 500)]
     assert short_page_array["polys"][0]["vertices"] == [
         rectangle(250, 1500, 500, 1750),
         rectangle(150, 600, 300, 700),
     ]
+    assert short_page_array["boundingPoly"][0]["vertices"] == [rectangle(250, 1500, 500, 1750)]
 
 
 def test_kili_convert_to_pixel_coords_text():
