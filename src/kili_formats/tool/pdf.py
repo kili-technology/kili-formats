@@ -14,12 +14,16 @@ def scale_normalized_vertices_pdf_annotation(annotation: Dict, asset: Dict, **kw
     PDF annotations are different from image annotations because the asset width/height can vary.
 
     PDF only have BBox detection, so we only scale the boundingPoly and polys keys.
-    A polygon on a page whose size the asset does not hold raises MissingPageSizesError.
+    A polygon on a page whose size the asset does not hold raises MissingPageSizesError; with
+    normalized_vertices, the annotation is left as it is and needs no page size.
     """
     is_label_rotated = kwargs.get("is_label_rotated", False)
 
     if is_label_rotated:
         raise NotCompatibleOptions("PDF labels cannot be rotated")
+
+    if kwargs.get("normalized_vertices"):
+        return
 
     if "annotations" in annotation:
         # pdf annotations have two layers of "annotations"

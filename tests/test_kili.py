@@ -168,6 +168,20 @@ def test_kili_convert_to_pixel_coords_pdf_polygon_with_no_ring_needs_no_size():
     assert fragment["boundingPoly"][0]["vertices"] == []
 
 
+def test_kili_convert_to_pixel_coords_pdf_in_normalized_coordinates_needs_no_page_size():
+    """normalized_coordinates=True keeps a PDF's normalized vertices alone: no page size asked."""
+    asset = pdf_asset_with_entities(
+        [([rectangle(0.25, 0.125, 0.5, 0.25)], [2], [rectangle(0.25, 0.125, 0.5, 0.25)], [2])],
+        None,
+    )
+
+    convert_to_pixel_coords(asset, pdf_project, normalized_coordinates=True)
+
+    [fragment] = _pdf_fragments(asset)
+    assert fragment["polys"] == [{"normalizedVertices": [rectangle(0.25, 0.125, 0.5, 0.25)]}]
+    assert fragment["boundingPoly"] == [{"normalizedVertices": [rectangle(0.25, 0.125, 0.5, 0.25)]}]
+
+
 def test_kili_convert_to_pixel_coords_pdf_older_fragments():
     """Older fragments: one flat ring per polygon, a scalar pageNumber, a short page array, no
     boundingPolyPageNumberArray, or no ring at all."""
