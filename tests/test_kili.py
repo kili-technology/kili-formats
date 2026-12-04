@@ -1,6 +1,6 @@
 import pytest
 
-from kili_formats.exceptions import NotCompatibleOptions
+from kili_formats.exceptions import MissingPageSizesError, NotCompatibleOptions
 from kili_formats.kili import convert_to_pixel_coords
 from src.kili_formats.tool.annotations_to_json_response import (
     AnnotationsToJsonResponseConverter,
@@ -79,43 +79,86 @@ def test_kili_convert_to_pixel_coords_pdf_scales_each_ring_with_its_own_page():
 
 
 def test_kili_convert_to_pixel_coords_pdf_without_page_resolutions():
-    """A PDF nobody opened has no page sizes: its polygons keep their normalizedVertices only."""
+    """A PDF nobody opened has no page sizes: its polygons cannot be scaled."""
     asset = pdf_asset_with_entities(
         [([rectangle(0.25, 0.75, 0.5, 0.875)], [1], [rectangle(0.25, 0.75, 0.5, 0.875)], [1])],
         None,
     )
 
-    convert_to_pixel_coords(asset, pdf_project)
+    with pytest.raises(MissingPageSizesError, match=r"size of page\(s\) 1,") as raised:
+        convert_to_pixel_coords(asset, pdf_project)
 
-    [fragment] = _pdf_fragments(asset)
-    assert fragment["polys"] == [{"normalizedVertices": [rectangle(0.25, 0.75, 0.5, 0.875)]}]
-    assert fragment["boundingPoly"] == [{"normalizedVertices": [rectangle(0.25, 0.75, 0.5, 0.875)]}]
+    assert raised.value.page_numbers == [1]
+    assert isinstance(raised.value, NotCompatibleOptions)
 
 
-def test_kili_convert_to_pixel_coords_pdf_on_a_page_without_size():
-    """Only the polygons on a page without a size keep their normalizedVertices only."""
-    asset = pdf_asset_with_entities(
-        [
-            ([rectangle(0.25, 0.75, 0.5, 0.875)], [1], [rectangle(0.25, 0.75, 0.5, 0.875)], [1]),
-            ([rectangle(0.25, 0.125, 0.5, 0.25)], [2], [rectangle(0.25, 0.125, 0.5, 0.25)], [2]),
+@pytest.mark.parametrize(
+    ("entity", "unsized_pages"),
+    [
+        (([rectangle(0.25, 0.125, 0.5, 0.25)], [2], [rectangle(0.25, 0.125, 0.5, 0.25)], [2]), [2]),
+        (
             (
                 [rectangle(0.25, 0.75, 0.5, 0.875), rectangle(0.25, 0.125, 0.5, 0.25)],
                 [1, 2],
                 [rectangle(0.25, 0.75, 0.5, 0.875), rectangle(0.25, 0.125, 0.5, 0.25)],
                 [1, 2],
             ),
-        ],
+            [2],
+        ),
+        (
+            (
+                [rectangle(0.25, 0.75, 0.5, 0.875), rectangle(0.25, 0.125, 0.5, 0.25)],
+                [2, 3],
+                [rectangle(0.25, 0.75, 0.5, 0.875)],
+                [1],
+            ),
+            [2, 3],
+        ),
+    ],
+    ids=["on-page-2", "on-pages-1-and-2", "polys-on-pages-2-and-3"],
+)
+def test_kili_convert_to_pixel_coords_pdf_on_a_page_without_size(entity, unsized_pages):
+    """A polygon on a page without a size raises, naming every such page of the annotation."""
+    asset = pdf_asset_with_entities([entity], _PAGE_RESOLUTIONS[:1])
+
+    with pytest.raises(MissingPageSizesError) as raised:
+        convert_to_pixel_coords(asset, pdf_project)
+
+    assert raised.value.page_numbers == unsized_pages
+
+
+def test_kili_convert_to_pixel_coords_pdf_on_sized_pages_of_a_partly_sized_asset():
+    """Only page 1 has a size: a polygon on page 1 is scaled."""
+    asset = pdf_asset_with_entities(
+        [([rectangle(0.25, 0.75, 0.5, 0.875)], [1], [rectangle(0.25, 0.75, 0.5, 0.875)], [1])],
         _PAGE_RESOLUTIONS[:1],
     )
 
     convert_to_pixel_coords(asset, pdf_project)
 
-    on_page_1, on_page_2, on_both_pages = _pdf_fragments(asset)
-    assert on_page_1["polys"][0]["vertices"] == [rectangle(150, 600, 300, 700)]
-    assert on_page_1["boundingPoly"][0]["vertices"] == [rectangle(150, 600, 300, 700)]
-    for fragment in (on_page_2, on_both_pages):
-        assert "vertices" not in fragment["polys"][0]
-        assert "vertices" not in fragment["boundingPoly"][0]
+    [fragment] = _pdf_fragments(asset)
+    assert fragment["polys"][0]["vertices"] == [rectangle(150, 600, 300, 700)]
+    assert fragment["boundingPoly"][0]["vertices"] == [rectangle(150, 600, 300, 700)]
+
+
+def test_kili_convert_to_pixel_coords_pdf_polygon_with_no_ring_needs_no_size():
+    """An empty polygon has no vertex to scale: it needs no page size."""
+    asset = pdf_asset_with_fragments(
+        [
+            {
+                "boundingPoly": [{"normalizedVertices": []}],
+                "pageNumberArray": [],
+                "polys": [{"normalizedVertices": []}],
+            }
+        ],
+        None,
+    )
+
+    convert_to_pixel_coords(asset, pdf_project)
+
+    [fragment] = _pdf_fragments(asset)
+    assert fragment["polys"][0]["vertices"] == []
+    assert fragment["boundingPoly"][0]["vertices"] == []
 
 
 def test_kili_convert_to_pixel_coords_pdf_older_fragments():

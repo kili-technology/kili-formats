@@ -1,7 +1,11 @@
 from typing import Dict, List, Tuple
 
-from kili_formats.exceptions import NotCompatibleOptions
+from kili_formats.exceptions import MissingPageSizesError, NotCompatibleOptions
 from kili_formats.media.common import scale_all_vertices
+
+# A polygon, its rings each with the page it lies on, and whether its normalizedVertices is a
+# single ring rather than a list of rings
+PagedPolygon = Tuple[Dict, List[Tuple[List[Dict], int]], bool]
 
 
 def scale_normalized_vertices_pdf_annotation(annotation: Dict, asset: Dict, **kwargs) -> None:
@@ -10,7 +14,7 @@ def scale_normalized_vertices_pdf_annotation(annotation: Dict, asset: Dict, **kw
     PDF annotations are different from image annotations because the asset width/height can vary.
 
     PDF only have BBox detection, so we only scale the boundingPoly and polys keys.
-    A polygon on a page whose size the asset does not hold keeps its normalizedVertices only.
+    A polygon on a page whose size the asset does not hold raises MissingPageSizesError.
     """
     is_label_rotated = kwargs.get("is_label_rotated", False)
 
@@ -33,26 +37,43 @@ def scale_normalized_vertices_pdf_annotation(annotation: Dict, asset: Dict, **kw
         }
         page_numbers = annotation.get("pageNumberArray") or []
         default_page = annotation.get("pageNumber") or 1
-        _scale_polygons(annotation["polys"], page_numbers, default_page, page_sizes)
-        _scale_polygons(
-            annotation["boundingPoly"],
-            annotation.get("boundingPolyPageNumberArray") or page_numbers,
-            default_page,
-            page_sizes,
+        polygons = [
+            *_paged_polygons(annotation["polys"], page_numbers, default_page),
+            *_paged_polygons(
+                annotation["boundingPoly"],
+                annotation.get("boundingPolyPageNumberArray") or page_numbers,
+                default_page,
+            ),
+        ]
+        unsized_pages = sorted(
+            {
+                page
+                for _, rings, _ in polygons
+                for ring, page in rings
+                if ring and page not in page_sizes
+            }
         )
+        if unsized_pages:
+            raise MissingPageSizesError(unsized_pages)
+        for polygon, rings, is_single_ring in polygons:
+            vertices = [
+                scale_all_vertices(ring, width=page_sizes[page][0], height=page_sizes[page][1])
+                if ring
+                else []
+                for ring, page in rings
+            ]
+            polygon["vertices"] = vertices[0] if is_single_ring else vertices
 
 
-def _scale_polygons(
-    polygons: List[Dict],
-    page_numbers: List[int],
-    default_page: int,
-    page_sizes: Dict[int, Tuple[int, int]],
-) -> None:
-    """Add pixel `vertices` to each polygon whose rings all lie on a page of known size.
+def _paged_polygons(
+    polygons: List[Dict], page_numbers: List[int], default_page: int
+) -> List[PagedPolygon]:
+    """Each polygon with its rings, each ring paired with its page.
 
     A polygon's normalizedVertices is a list of rings, or a single ring. Rings are paired with
     page_numbers by index, across the polygons; a ring past its end is on default_page.
     """
+    paged = []
     ring_index = 0
     for polygon in polygons:
         normalized_vertices = polygon["normalizedVertices"]
@@ -63,11 +84,5 @@ def _scale_polygons(
             for index in range(ring_index, ring_index + len(rings))
         ]
         ring_index += len(rings)
-        sizes = [page_sizes[page] for page in pages if page in page_sizes]
-        if len(sizes) < len(rings):
-            continue
-        vertices = [
-            scale_all_vertices(ring, width=width, height=height)
-            for ring, (width, height) in zip(rings, sizes)
-        ]
-        polygon["vertices"] = vertices[0] if is_single_ring else vertices
+        paged.append((polygon, list(zip(rings, pages)), is_single_ring))
+    return paged
