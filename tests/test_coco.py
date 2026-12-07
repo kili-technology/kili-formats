@@ -634,6 +634,96 @@ def test__get_kili_cat_id_to_coco_cat_id_mapping_with_merged_jobs():
     ]
 
 
+def _older(job_name, job, *categories):
+    return {
+        job_name: Job(**{**job, "content": {"categories": {c: {"name": c} for c in categories}}})
+    }
+
+
+def test_a_split_job_numbers_the_categories_older_versions_held_after_its_own():
+    """The newest version's first, each once; a category the job still holds keeps its id."""
+    older_jobs = [
+        _older("DESSERT_JOB", helpers.DESSERT_JOB, "TIRAMISU", "FLAN"),
+        _older("DESSERT_JOB", helpers.DESSERT_JOB, "CREPE", "FLAN", "APPLE_PIE"),
+    ]
+
+    kili_cat_id_to_coco_cat_id, coco_categories = _get_coco_categories_with_mapping(
+        {"DESSERT_JOB": helpers.DESSERT_JOB}, merged=False, older_jobs=older_jobs
+    )
+
+    assert kili_cat_id_to_coco_cat_id == {
+        "DESSERT_JOB": {"APPLE_PIE": 0, "TIRAMISU": 1, "FLAN": 2, "CREPE": 3}
+    }
+    assert [(category["id"], category["name"]) for category in coco_categories] == [
+        (0, "APPLE_PIE"),
+        (1, "TIRAMISU"),
+        (2, "FLAN"),
+        (3, "CREPE"),
+    ]
+
+
+def test_merged_jobs_number_the_categories_older_versions_held_after_every_current_one():
+    """A job gaining a removed category leaves the ids of the next job's categories as they are;
+    a job the current ontology no longer has brings none."""
+    jobs = {"MAIN_JOB": helpers.MAIN_JOB, "DESSERT_JOB": helpers.DESSERT_JOB}
+    older_jobs = [
+        {
+            **_older("MAIN_JOB", helpers.MAIN_JOB, "PIZZA", "BURGER"),
+            **_older("DESSERT_JOB", helpers.DESSERT_JOB, "FLAN", "TIRAMISU"),
+            **_older("SOUP_JOB", helpers.MAIN_JOB, "MISO"),
+        }
+    ]
+
+    kili_cat_id_to_coco_cat_id, coco_categories = _get_coco_categories_with_mapping(
+        jobs, merged=True, older_jobs=older_jobs
+    )
+
+    assert kili_cat_id_to_coco_cat_id == {
+        "DESSERT_JOB": {"APPLE_PIE": 0, "TIRAMISU": 1, "FLAN": 4},
+        "MAIN_JOB": {"PIZZA": 2, "SPAGHETTIS": 3, "BURGER": 5},
+    }
+    assert coco_categories == [
+        {"id": 0, "name": "DESSERT_JOB/APPLE_PIE", "supercategory": "DESSERT_JOB"},
+        {"id": 1, "name": "DESSERT_JOB/TIRAMISU", "supercategory": "DESSERT_JOB"},
+        {"id": 2, "name": "MAIN_JOB/PIZZA", "supercategory": "MAIN_JOB"},
+        {"id": 3, "name": "MAIN_JOB/SPAGHETTIS", "supercategory": "MAIN_JOB"},
+        {"id": 4, "name": "DESSERT_JOB/FLAN", "supercategory": "DESSERT_JOB"},
+        {"id": 5, "name": "MAIN_JOB/BURGER", "supercategory": "MAIN_JOB"},
+    ]
+
+
+@pytest.mark.parametrize("merged", [True, False])
+def test_coco_writes_an_annotation_on_a_category_a_later_version_removed(merged):
+    """The label was made when JOB_0 still held OBJECT_Z: its annotation takes the id the
+    categories give it, and the annotation on a current category keeps the one it had."""
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / "image.jpg"
+        Image.new("RGB", (100, 100)).save(path)
+        response = {"JOB_0": {"annotations": [_box("OBJECT_Z"), _box()]}}
+        labels_json = convert_from_kili_to_coco_format(
+            jobs={"JOB_0": Job(**VIDEO_JOBS["JOB_0"])},
+            assets=[
+                {
+                    "externalId": "image",
+                    "content": str(path),
+                    "latestLabel": {"jsonResponse": response},
+                }
+            ],
+            title="test",
+            project_input_type="IMAGE",
+            annotation_modifier=None,
+            merged=merged,
+            older_jobs=[_older("JOB_0", VIDEO_JOBS["JOB_0"], "OBJECT_Z", "OBJECT_A")],
+        )
+
+    prefix = "JOB_0/" if merged else ""
+    assert [(category["id"], category["name"]) for category in labels_json["categories"]] == [
+        (0, f"{prefix}OBJECT_A"),
+        (1, f"{prefix}OBJECT_Z"),
+    ]
+    assert [annotation["category_id"] for annotation in labels_json["annotations"]] == [1, 0]
+
+
 def test_coco_export_with_multi_jobs():
     json_response_dessert = {
         "author": {"firstname": "Jean-Pierre", "lastname": "Dupont"},
