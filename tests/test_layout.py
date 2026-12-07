@@ -293,7 +293,7 @@ def test_a_split_yolo_export_with_boxes_as_polygons_writes_the_box_job_for_segme
 
 
 # Two older versions, the newest first: BOX_JOB held Z then Y and Z, POLYGON_JOB held X; GONE_JOB
-# is no longer a job, and POINT_JOB was a classification job
+# is no longer a job, and MASK_JOB was a classification job
 OLDER_INTERFACES = [
     {"jobs": {"BOX_JOB": _job("rectangle", categories=("B", "Z", "A"))}},
     {
