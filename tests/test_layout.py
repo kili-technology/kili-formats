@@ -3,8 +3,11 @@ from datetime import datetime
 
 import pytest
 
+from kili_formats.exceptions import MissingPageSizesError, MissingResolutionError
 from kili_formats.layout import (
     ONTOLOGY_MANIFEST_FILE,
+    PAGE_SIZES_NOT_STORED,
+    RESOLUTION_NOT_STORED,
     LabelFile,
     OntologyVersions,
     YoloFolder,
@@ -17,12 +20,14 @@ from kili_formats.layout import (
     label_ontology_version,
     label_suffix,
     labels_of,
+    left_out_note,
     one_asset_per_label,
     ontology_file,
     ontology_files,
     ontology_manifest,
     ontology_snapshot,
     readme,
+    size_not_stored,
     video_metadata,
     with_annotation_types,
     write_ontology_versions,
@@ -383,6 +388,37 @@ def test_the_readme_of_a_project_with_no_description_leaves_it_empty():
     project = {"title": "Cars", "id": "p1", "description": None}
 
     assert "- Project description: \n" in readme(project, "yolo_v8", "latest")
+
+
+def test_the_readme_lists_every_asset_left_out_each_on_its_line():
+    external_ids = [f"doc-{index}" for index in range(25)]
+    project = {"title": "Docs", "id": "p1", "description": None}
+
+    content = readme(
+        project, "raw", "latest", notes=left_out_note(external_ids, *PAGE_SIZES_NOT_STORED)
+    )
+
+    assert (
+        "\nLeft out, with their page sizes not stored in Kili (25 assets). Kili stores the page"
+        " sizes of a PDF when it is first opened: open each of these assets once in Kili, then"
+        " export again.\n- doc-0\n- doc-1\n"
+    ) in content
+    assert content.endswith("- doc-24\n")
+
+
+def test_one_asset_left_out_is_counted_in_the_singular():
+    assert left_out_note(["doc"], "for a reason", "Do this.") == [
+        "Left out, for a reason (1 asset). Do this.\n- doc"
+    ]
+
+
+def test_no_asset_left_out_writes_no_note():
+    assert not left_out_note([], "for a reason", "Do this.")
+
+
+def test_an_asset_without_its_size_is_left_out_for_the_size_it_lacks():
+    assert size_not_stored(MissingPageSizesError([2])) == PAGE_SIZES_NOT_STORED
+    assert size_not_stored(MissingResolutionError()) == RESOLUTION_NOT_STORED
 
 
 def _label(version, **extra):
