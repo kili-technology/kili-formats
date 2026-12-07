@@ -335,6 +335,33 @@ def test_kili_convert_to_pixel_coords_in_normalized_coordinates_needs_no_resolut
     assert asset == expected
 
 
+@pytest.mark.parametrize("input_type", ["IMAGE", "VIDEO"])
+def test_kili_convert_to_pixel_coords_in_normalized_coordinates_adds_no_pixel_values(input_type):
+    """normalized_coordinates=True gives no shape pixel values, even with a stored resolution:
+    points, lines and pose points are left as they are, as boxes are."""
+    asset = copy.deepcopy(_IMAGE_ASSET)
+    if input_type == "VIDEO":
+        asset["latestLabel"]["jsonResponse"] = {"0": asset["latestLabel"]["jsonResponse"]}
+
+    convert_to_pixel_coords(
+        asset, {**image_project, "inputType": input_type}, normalized_coordinates=True
+    )
+
+    assert asset["resolution"]
+    assert not _pixel_values(asset["latestLabel"]["jsonResponse"])
+
+
+def _pixel_values(value):
+    """The pixel value keys anywhere in a jsonResponse."""
+    if isinstance(value, dict):
+        return [key for key in value if key in ("vertices", "pointPixels", "polylinePixels")] + [
+            key for item in value.values() for key in _pixel_values(item)
+        ]
+    if isinstance(value, list):
+        return [key for item in value for key in _pixel_values(item)]
+    return []
+
+
 # A copy taken at import, before test_kili_convert_to_pixel_coords_image_rotated converts the fake
 _IMAGE_ASSET_ROTATED = copy.deepcopy(image_asset_rotated)
 
