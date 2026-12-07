@@ -1,11 +1,12 @@
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from kili_formats.media.image import get_frame_dimensions, get_image_dimensions
 from kili_formats.media.video import cut_video, get_video_dimensions
 from kili_formats.tool.base import reverse_rotation_vertices
+from kili_formats.tool.categories import removed_categories
 from kili_formats.tool.naming import frame_indexes, frame_name, safe_path
 from kili_formats.types import Job
 
@@ -43,6 +44,7 @@ def convert_from_kili_to_coco_format(
     project_input_type: str,
     annotation_modifier: Optional[CocoAnnotationModifier],
     merged: bool,
+    older_jobs: Sequence[Mapping[str, Job]] = (),
 ) -> CocoFormat:
     """Creates the following structure on the disk.
 
@@ -56,6 +58,10 @@ def convert_from_kili_to_coco_format(
     We iterate on the assets and create a coco format for each asset.
 
     Note: the jobs should only contains elligible jobs.
+
+    `older_jobs` are the jobs of each older ontology version the assets' labels were made with,
+    the newest version first. The categories they held and `jobs` no longer hold are categories of
+    the export too, their ids after those of every current category, which keep theirs.
     """
     if not coco_installed:
         raise ImportError("Install with `pip install kili-formats[coco]` to use this feature.")
@@ -77,7 +83,7 @@ def convert_from_kili_to_coco_format(
 
     # Mapping category - category id
     cat_kili_id_to_coco_id, labels_json["categories"] = _get_coco_categories_with_mapping(
-        jobs, merged
+        jobs, merged, older_jobs
     )
 
     if merged:
@@ -105,12 +111,15 @@ def convert_from_kili_to_coco_format(
 
 
 def _get_coco_categories_with_mapping(
-    jobs: Dict[str, Job], merged: bool
+    jobs: Dict[str, Job], merged: bool, older_jobs: Sequence[Mapping[str, Job]] = ()
 ) -> Tuple[Dict[str, Dict[str, int]], List[CocoCategory]]:
     """_get_coco_categories_with_mapping.
 
     Get the mapping between a category name in Kili of a given job and the COCO category id, and
     also return the list of COCO categories.
+
+    The categories `older_jobs` held and `jobs` no longer hold are numbered after every current
+    one, job by job.
     """
     if merged:
         mapping_cat_name_cat_kili_id: Dict[str, str] = {}
@@ -140,6 +149,12 @@ def _get_coco_categories_with_mapping(
         cat_kili_id_to_coco_id = {
             job_name: {str(category_id): i for i, category_id in enumerate(cat_kili_ids)}
         }
+
+    next_id = sum(len(mapping) for mapping in cat_kili_id_to_coco_id.values())
+    for job_name, mapping in sorted(cat_kili_id_to_coco_id.items(), key=lambda x: x[0]):
+        for category_id in removed_categories(job_name, jobs[job_name], older_jobs):
+            mapping[category_id] = next_id
+            next_id += 1
 
     return cat_kili_id_to_coco_id, _get_coco_categories(cat_kili_id_to_coco_id, merged)
 
@@ -413,7 +428,8 @@ def _get_coco_categories(cat_kili_id_to_coco_id, merged) -> List[CocoCategory]:
                 }
             )
 
-    return categories_coco
+    # By id: the categories older ontology versions held come after every job's current ones
+    return sorted(categories_coco, key=lambda category: category["id"])
 
 
 # Shoelace formula, implementation from https://stackoverflow.com/a/30408825.

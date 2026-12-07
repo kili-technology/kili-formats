@@ -11,13 +11,24 @@ import json
 import mimetypes
 from datetime import datetime
 from pathlib import PurePosixPath
-from typing import Dict, List, Literal, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import (
+    Dict,
+    List,
+    Literal,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from kili_formats.exceptions import MissingAssetSizeError, MissingPageSizesError
 from kili_formats.format.yolo import (
     convert_from_kili_to_yolo_format,
     get_category_full_name,
 )
+from kili_formats.tool.categories import removed_categories
 from kili_formats.tool.naming import frame_indexes, frame_name, safe_path
 from kili_formats.types import Job, JobCategory, JobTool, YoloTask
 
@@ -313,6 +324,8 @@ ONTOLOGY_VERSION_FIELD = "ontologyVersion"
 
 # The labels an export writes: those of every ontology version, or of the project's current one
 OntologyVersionFilter = Literal["all", "current"]
+# The version Kili reads a label made before ontology versioning with
+FIRST_ONTOLOGY_VERSION = 1
 
 
 def ontology_file(number: int) -> str:
@@ -378,12 +391,46 @@ class OntologyVersions:
         """The versions used, oldest first: those an export writes the ontology of."""
         return sorted(self.labels)
 
+    @property
+    def read_numbers(self) -> List[int]:
+        """The versions the labels are read with, oldest first: those used, and the first one for
+        labels made before versioning. Those an export fetches the ontology of."""
+        first = [FIRST_ONTOLOGY_VERSION] if self.pre_versioning_labels else []
+        return sorted({*self.labels, *first})
+
 
 def ontology_snapshot(json_interface: Union[str, Dict]) -> str:
     """The content of a version's ontology file: its interface as saved, whether the API gave it
     as a string or parsed."""
     interface = json.loads(json_interface) if isinstance(json_interface, str) else json_interface
     return json.dumps(interface, indent=4)
+
+
+def _check_snapshots(versions: OntologyVersions, snapshots: Mapping[int, object]) -> None:
+    """A version the labels were made with without its interface raises."""
+    missing = [number for number in versions.numbers if number not in snapshots]
+    if missing:
+        raise ValueError(f"No ontology found for the versions {missing}")
+
+
+def older_ontologies(
+    versions: OntologyVersions,
+    snapshots: Mapping[int, Union[str, Dict]],
+    current_version: int,
+) -> List[Dict]:
+    """The ontologies an export's labels are read with, the project's current one aside, the newest
+    first: those of `versions.read_numbers`, from the interfaces fetched by version number
+    (`snapshots`). A COCO or YOLO export numbers the categories they held and the current ontology
+    no longer holds after the current ones. A version used without its interface raises; labels
+    made before versioning are read with the current ontology alone when the first version has
+    none."""
+    _check_snapshots(versions, snapshots)
+    ontologies = []
+    for number in reversed(versions.read_numbers):
+        if number != current_version and number in snapshots:
+            interface = snapshots[number]
+            ontologies.append(json.loads(interface) if isinstance(interface, str) else interface)
+    return ontologies
 
 
 def ontology_manifest(
@@ -415,16 +462,14 @@ def ontology_manifest(
 
 def ontology_files(
     versions: OntologyVersions,
-    snapshots: Dict[int, Union[str, Dict]],
+    snapshots: Mapping[int, Union[str, Dict]],
     current_version: int,
     version_filter: OntologyVersionFilter = "all",
 ) -> Dict[str, str]:
     """Every file of an export's ontology versions, by its path from the archive's root: the
     ontology of each version its labels were made with, from the interfaces fetched by version
     number (`snapshots`), and their manifest. A version without its interface raises."""
-    missing = [number for number in versions.numbers if number not in snapshots]
-    if missing:
-        raise ValueError(f"No ontology found for the versions {missing}")
+    _check_snapshots(versions, snapshots)
     files = {
         ontology_file(number): ontology_snapshot(snapshots[number]) for number in versions.numbers
     }
@@ -468,13 +513,29 @@ def yolo_tasks(
     return tasks
 
 
-def _job_categories(job_id: str, job: Job, first_id: int = 0) -> Dict[str, JobCategory]:
+def _numbered(job_id: str, categories: Sequence[str], first_id: int) -> Dict[str, JobCategory]:
     return {
         get_category_full_name(job_id, category): JobCategory(
             category_name=category, id=first_id + index, job_id=job_id
         )
-        for index, category in enumerate((job.get("content") or {}).get("categories") or {})
+        for index, category in enumerate(categories)
     }
+
+
+def _categories(
+    jobs: Mapping[str, Job], older_jobs: Sequence[Mapping[str, Job]]
+) -> Dict[str, JobCategory]:
+    """The classes of a YOLO folder: its jobs' categories numbered one job after the other, then
+    those `older_jobs` held and its jobs no longer hold, job by job: the current ones keep their
+    index."""
+    categories: Dict[str, JobCategory] = {}
+    for job_id, job in jobs.items():
+        current = list((job.get("content") or {}).get("categories") or {})
+        categories.update(_numbered(job_id, current, len(categories)))
+    for job_id, job in jobs.items():
+        removed = removed_categories(job_id, job, older_jobs)
+        categories.update(_numbered(job_id, removed, len(categories)))
+    return categories
 
 
 def yolo_folders(
@@ -482,14 +543,21 @@ def yolo_folders(
     label_format: LayoutFormat,
     split: bool,
     bounding_boxes: YoloBoundingBoxes = "box",
+    older_interfaces: Sequence[Optional[Dict]] = (),
 ) -> Dict[str, YoloFolder]:
     """The folders a YOLO export writes, by path in the archive.
 
     Split, a folder per job, written for the job's own task: segment with a polygon or semantic
     tool, its bounding boxes as polygons; the bounding boxes' task otherwise. Merged, a folder per
     task, at the archive's root when there is one: its jobs' classes numbered one after the other.
+
+    `older_interfaces` are the ontologies of the older versions the export's labels were made
+    with, the newest first (`older_ontologies`): the categories a job held in them and no longer
+    holds are classes of its folders too, numbered after every current class, which keep their
+    index. The folders themselves are those of `json_interface`.
     """
     jobs = exported_jobs(json_interface, label_format)
+    older_jobs = [exported_jobs(interface, label_format) for interface in older_interfaces]
     if split:
         folders = {}
         for job_id, job in jobs.items():
@@ -500,7 +568,7 @@ def yolo_folders(
             # A job's folder is the only place for its bounding boxes
             folders[job_id] = YoloFolder(
                 task,
-                _job_categories(job_id, job),
+                _categories({job_id: job}, older_jobs),
                 boxes_as_polygons=task == "segment",
                 with_job=False,
                 images="../images",
@@ -515,9 +583,7 @@ def yolo_folders(
             tools = BOX_TOOLS
         else:
             tools = SHAPE_TOOLS if boxes_as_polygons else SEGMENT_TOOLS
-        categories: Dict[str, JobCategory] = {}
-        for job_id, job in jobs_with_tools({"jobs": jobs}, tools).items():
-            categories.update(_job_categories(job_id, job, first_id=len(categories)))
+        categories = _categories(jobs_with_tools({"jobs": jobs}, tools), older_jobs)
         path = task if len(tasks) > 1 else ""
         folders[path] = YoloFolder(
             task, categories, boxes_as_polygons, images="../images" if path else "images"

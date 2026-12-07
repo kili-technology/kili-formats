@@ -21,6 +21,7 @@ from kili_formats.layout import (
     label_suffix,
     labels_of,
     left_out_note,
+    older_ontologies,
     one_asset_per_label,
     ontology_file,
     ontology_files,
@@ -291,6 +292,71 @@ def test_a_split_yolo_export_with_boxes_as_polygons_writes_the_box_job_for_segme
     assert (folders["BOX_JOB"].task, folders["BOX_JOB"].boxes_as_polygons) == ("segment", True)
 
 
+# Two older versions, the newest first: BOX_JOB held Z then Y and Z, POLYGON_JOB held X; GONE_JOB
+# is no longer a job, and MASK_JOB was a classification job
+OLDER_INTERFACES = [
+    {"jobs": {"BOX_JOB": _job("rectangle", categories=("B", "Z", "A"))}},
+    {
+        "jobs": {
+            "BOX_JOB": _job("rectangle", categories=("Y", "Z")),
+            "POLYGON_JOB": _job("polygon", categories=("X", "C")),
+            "GONE_JOB": _job("rectangle", categories=("W",)),
+            "MASK_JOB": {"mlTask": "CLASSIFICATION", "content": {"categories": {"V": {}}}},
+        }
+    },
+]
+
+
+def _classes(folder):
+    return [(c.job_id, c.category_name, c.id) for c in folder.categories.values()]
+
+
+def test_a_merged_yolo_export_numbers_the_categories_older_versions_held_after_every_class():
+    """The newest version's first, each once, job by job: the current classes keep their index.
+    A job the current ontology no longer has, or that was not a shapes' job, brings none."""
+    (folder,) = yolo_folders(
+        INTERFACE, "yolo", split=False, bounding_boxes="polygon", older_interfaces=OLDER_INTERFACES
+    ).values()
+
+    assert _classes(folder) == [
+        ("BOX_JOB", "A", 0),
+        ("BOX_JOB", "B", 1),
+        ("POLYGON_JOB", "C", 2),
+        ("MASK_JOB", "D", 3),
+        ("BOX_JOB", "Z", 4),
+        ("BOX_JOB", "Y", 5),
+        ("POLYGON_JOB", "X", 6),
+    ]
+    assert yolo_class_file(folder, "yolo")[1].endswith(
+        'nc: 7\nnames: ["BOX_JOB/A", "BOX_JOB/B", "POLYGON_JOB/C", "MASK_JOB/D", "BOX_JOB/Z",'
+        ' "BOX_JOB/Y", "POLYGON_JOB/X"]\n'
+    )
+
+
+def test_each_yolo_folder_numbers_the_categories_older_versions_held_by_its_own_jobs():
+    merged = yolo_folders(INTERFACE, "yolo", split=False, older_interfaces=OLDER_INTERFACES)
+    split = yolo_folders(INTERFACE, "yolo", split=True, older_interfaces=OLDER_INTERFACES)
+
+    assert _classes(merged["detect"])[2:] == [("BOX_JOB", "Z", 2), ("BOX_JOB", "Y", 3)]
+    assert _classes(merged["segment"])[2:] == [("POLYGON_JOB", "X", 2)]
+    assert _classes(split["BOX_JOB"])[2:] == [("BOX_JOB", "Z", 2), ("BOX_JOB", "Y", 3)]
+    assert _classes(split["POLYGON_JOB"]) == [("POLYGON_JOB", "C", 0), ("POLYGON_JOB", "X", 1)]
+    assert _classes(split["MASK_JOB"]) == [("MASK_JOB", "D", 0)]
+    assert list(split) == list(yolo_folders(INTERFACE, "yolo", split=True))
+
+
+def test_a_label_file_writes_a_shape_of_a_category_a_later_version_removed():
+    (folder,) = yolo_folders(
+        {"jobs": {"BOX_JOB": _job("rectangle", categories=("B",))}},
+        "yolo",
+        split=False,
+        older_interfaces=[{"jobs": {"BOX_JOB": _job("rectangle")}}],
+    ).values()
+
+    (line,) = yolo_label_file({"BOX_JOB": {"annotations": [BOX]}}, folder).splitlines()
+    assert line.split()[0] == "1"
+
+
 CATEGORIES = {
     "BOX_JOB__A": JobCategory(category_name="A", id=0, job_id="BOX_JOB"),
     "POLYGON_JOB__C": JobCategory(category_name="C", id=1, job_id="POLYGON_JOB"),
@@ -521,6 +587,48 @@ def test_the_ontology_versions_count_the_labels_of_each_and_those_made_before_ve
     assert versions.labels == {3: 2, 1: 2}
     assert versions.numbers == [1, 3]
     assert versions.pre_versioning_labels == 1
+
+
+def test_labels_made_before_versioning_are_read_with_the_first_version():
+    versions = OntologyVersions()
+    versions.add({"labels": [_label(3), _label(2)]})
+    assert versions.read_numbers == [2, 3]
+
+    versions.add({"latestLabel": _label(None)})
+
+    assert versions.read_numbers == [1, 2, 3]
+    assert versions.numbers == [2, 3]
+
+
+def test_the_older_ontologies_are_those_of_the_versions_used_but_the_current_one_newest_first():
+    versions = OntologyVersions()
+    versions.add({"labels": [_label(1), _label(2), _label(4)]})
+    snapshots = {1: '{"jobs": {"FIRST": {}}}', 2: {"jobs": {"SECOND": {}}}, 3: "{}", 4: "{}"}
+
+    assert older_ontologies(versions, snapshots, 4) == [
+        {"jobs": {"SECOND": {}}},
+        {"jobs": {"FIRST": {}}},
+    ]
+    assert older_ontologies(OntologyVersions(), {}, 4) == []
+
+
+def test_the_older_ontologies_hold_the_first_version_for_labels_made_before_versioning():
+    versions = OntologyVersions()
+    versions.add({"labels": [_label(None), _label(2)]})
+
+    assert older_ontologies(versions, {1: '{"jobs": {"FIRST": {}}}', 2: "{}"}, 2) == [
+        {"jobs": {"FIRST": {}}}
+    ]
+    # A project whose first version was never saved: read with the current ontology alone
+    assert older_ontologies(versions, {2: "{}"}, 2) == []
+
+
+def test_an_older_version_used_without_its_ontology_is_refused():
+    versions = OntologyVersions()
+    versions.add({"labels": [_label(1), _label(2)]})
+
+    with pytest.raises(ValueError, match=r"versions \[1\]"):
+        older_ontologies(versions, {2: "{}"}, 2)
 
 
 def test_the_manifest_lists_the_versions_the_current_one_and_the_labels_without_a_version():
