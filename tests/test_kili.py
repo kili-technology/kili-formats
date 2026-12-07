@@ -33,6 +33,9 @@ from .fakes.pdf import (
 from .fakes.text import text_asset, text_project, text_project_asset_unnormalized
 from .fakes.video import video_asset, video_project, video_project_asset_unnormalized
 
+# A copy taken at import, before test_kili_convert_to_pixel_coords_image converts the fake
+_IMAGE_ASSET = copy.deepcopy(image_asset)
+
 
 def test_kili_convert_to_pixel_coords_pdf():
     """Test the conversion of coordinates from normalized to pixel values for PDF files."""
@@ -275,7 +278,9 @@ def test_kili_convert_to_pixel_coords_image():
 
 def test_kili_convert_to_pixel_coords_image_with_normalized_coordinates():
     """Test the conversion of coordinates from normalized to pixel values for image files."""
-    scaled_asset = convert_to_pixel_coords(image_asset, image_project, normalized_coordinates=True)
+    scaled_asset = convert_to_pixel_coords(
+        copy.deepcopy(_IMAGE_ASSET), image_project, normalized_coordinates=True
+    )
     assert scaled_asset == image_project_asset_normalized
 
 

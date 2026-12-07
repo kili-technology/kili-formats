@@ -11,32 +11,31 @@ def scale_normalized_vertices_image_video_annotation(
     """Scale normalized vertices of an image/video object detection annotation.
 
     In pixel coordinates (normalized_vertices falsy), an asset without a resolution raises
-    MissingResolutionError. In normalized coordinates, boxes and polygons are only unrotated,
-    which needs no resolution; an asset without one keeps its other shapes as they are.
+    MissingResolutionError. In normalized coordinates no shape gets pixel values, so no
+    resolution is needed: boxes and polygons are only unrotated, the other shapes left as they are.
     """
     rotation = kwargs.get("rotation", 0)
     normalized_vertices = kwargs.get("normalized_vertices", True)
 
-    # bbox, segmentation, polygons
-    if "boundingPoly" in annotation and normalized_vertices:
-        annotation["boundingPoly"] = [
-            {
-                "normalizedVertices": reverse_rotation_vertices(
-                    norm_vertices_dict["normalizedVertices"], rotation
-                ),
-            }
-            for norm_vertices_dict in annotation["boundingPoly"]
-        ]
+    if normalized_vertices:
+        # bbox, segmentation, polygons
+        if "boundingPoly" in annotation:
+            annotation["boundingPoly"] = [
+                {
+                    "normalizedVertices": reverse_rotation_vertices(
+                        norm_vertices_dict["normalizedVertices"], rotation
+                    ),
+                }
+                for norm_vertices_dict in annotation["boundingPoly"]
+            ]
         return
 
     try:
         width, height = get_asset_dimensions(asset)
     except (KeyError, TypeError) as error:
-        if not normalized_vertices:
-            raise MissingResolutionError() from error
-        return
+        raise MissingResolutionError() from error
 
-    if "boundingPoly" in annotation and not normalized_vertices:
+    if "boundingPoly" in annotation:
         annotation["boundingPoly"] = [
             {
                 "normalizedVertices": reverse_rotation_vertices(

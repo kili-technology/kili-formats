@@ -37,8 +37,9 @@ def format_json_response(label):
 def convert_to_pixel_coords(asset: Dict, project: ProjectDict, **kwargs) -> Dict:
     """Convert asset JSON response normalized vertices to pixel coordinates.
 
-    `normalized_coordinates=True` adds no `vertices` to a shape and needs no size: an image's or
-    a video's boxes and polygons are only unrotated, a PDF's left as they are.
+    `normalized_coordinates=True` adds no pixel values to a shape (`vertices`, `pointPixels`,
+    `polylinePixels`) and needs no size: an image's or a video's boxes and polygons are only
+    unrotated, its other shapes and a PDF's left as they are.
 
     Raises:
         MissingAssetSizeError: in pixel coordinates, labels on an asset that does not hold its
