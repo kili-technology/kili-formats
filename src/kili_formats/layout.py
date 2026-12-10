@@ -125,6 +125,12 @@ def label_suffix(index: int, count: int) -> str:
     return f"_label{index}" if count > 1 else ""
 
 
+def _image_extension(name: str) -> str:
+    """`name`'s extension when it is an image's, case aside, as YOLO reads it; else empty."""
+    suffix = PurePosixPath(name).suffix
+    return suffix if suffix.lower() in IMAGE_EXTENSIONS else ""
+
+
 def one_asset_per_label(asset: Dict) -> List[Dict]:
     """The asset once per label, each copy holding its label as its latest one, its media and
     external id shared: an image is never written twice."""
@@ -220,9 +226,8 @@ def asset_label_files(
     external_id = safe_path(asset["externalId"])
     files = []
     if input_type != "VIDEO":
-        suffix = PurePosixPath(external_id).suffix
-        extension = suffix if suffix.lower() in IMAGE_EXTENSIONS else ""
-        name = external_id[: len(external_id) - len(extension)]
+        extension = _image_extension(external_id)
+        name = external_id.removesuffix(extension)
         for index, label in enumerate(labels, start=1):
             files.append(
                 LabelFile(
@@ -566,8 +571,7 @@ def yolo_class_file(folder: YoloFolder, label_format: LayoutFormat) -> Tuple[str
 def yolo_label_filename(name: str) -> str:
     """The YOLO label file of an image or a frame: its name, image extension aside, in .txt, as
     YOLO looks for it."""
-    path = PurePosixPath(name)
-    return f"{path.with_suffix('') if path.suffix.lower() in IMAGE_EXTENSIONS else name}.txt"
+    return f"{PurePosixPath(name).with_suffix('') if _image_extension(name) else name}.txt"
 
 
 def yolo_label_file(json_response: Dict, folder: YoloFolder) -> str:

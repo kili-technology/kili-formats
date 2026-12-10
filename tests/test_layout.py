@@ -156,6 +156,7 @@ def test_a_frame_is_numbered_from_1_to_the_width_of_the_frame_count():
     ("external_id", "name"),
     [
         ("dir/car", "dir/car"),
+        ("one.jpg", "one.jpg"),
         ("../../car", "car"),
         ("/a/./b//car", "a/b/car"),
         ("a\\car", "a/car"),
@@ -200,12 +201,6 @@ def test_an_image_s_label_suffix_goes_before_its_image_extension(external_id, st
         yolo_file,
     )
     assert second.stem == stem.replace("_label1", "_label2")
-
-
-def test_an_image_with_a_single_label_keeps_its_name():
-    asset = {"externalId": "one.jpg", "latestLabel": {"jsonResponse": RESPONSE}}
-
-    assert [file.stem for file in asset_label_files(asset, "IMAGE", ["BOX_JOB"])] == ["one.jpg"]
 
 
 @pytest.mark.parametrize("key", [str, int])
