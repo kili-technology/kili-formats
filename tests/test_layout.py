@@ -156,6 +156,7 @@ def test_a_frame_is_numbered_from_1_to_the_width_of_the_frame_count():
     ("external_id", "name"),
     [
         ("dir/car", "dir/car"),
+        ("one.jpg", "one.jpg"),
         ("../../car", "car"),
         ("/a/./b//car", "a/b/car"),
         ("a\\car", "a/car"),
@@ -178,6 +179,28 @@ def test_an_image_gets_a_file_per_label_its_image_shared():
         LabelFile("car_label1", "car", None, RESPONSE),
         LabelFile("car_label2", "car", None, {}),
     ]
+
+
+@pytest.mark.parametrize(
+    ("external_id", "stem", "yolo_file"),
+    [
+        ("two.jpg", "two_label1.jpg", "two_label1.txt"),
+        ("sub/deep.PNG", "sub/deep_label1.PNG", "sub/deep_label1.txt"),
+        ("dots.v2.jpeg", "dots.v2_label1.jpeg", "dots.v2_label1.txt"),
+        ("scan.v2", "scan.v2_label1", "scan.v2_label1.txt"),
+    ],
+)
+def test_an_image_s_label_suffix_goes_before_its_image_extension(external_id, stem, yolo_file):
+    asset = {"externalId": external_id, "latestLabels": [{"jsonResponse": RESPONSE}] * 2}
+
+    first, second = asset_label_files(asset, "IMAGE", ["BOX_JOB"])
+
+    assert (first.stem, first.image, yolo_label_filename(first.stem)) == (
+        stem,
+        external_id,
+        yolo_file,
+    )
+    assert second.stem == stem.replace("_label1", "_label2")
 
 
 @pytest.mark.parametrize("key", [str, int])
