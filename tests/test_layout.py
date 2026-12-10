@@ -180,6 +180,34 @@ def test_an_image_gets_a_file_per_label_its_image_shared():
     ]
 
 
+@pytest.mark.parametrize(
+    ("external_id", "stem", "yolo_file"),
+    [
+        ("two.jpg", "two_label1.jpg", "two_label1.txt"),
+        ("sub/deep.PNG", "sub/deep_label1.PNG", "sub/deep_label1.txt"),
+        ("dots.v2.jpeg", "dots.v2_label1.jpeg", "dots.v2_label1.txt"),
+        ("scan.v2", "scan.v2_label1", "scan.v2_label1.txt"),
+    ],
+)
+def test_an_image_s_label_suffix_goes_before_its_image_extension(external_id, stem, yolo_file):
+    asset = {"externalId": external_id, "latestLabels": [{"jsonResponse": RESPONSE}] * 2}
+
+    first, second = asset_label_files(asset, "IMAGE", ["BOX_JOB"])
+
+    assert (first.stem, first.image, yolo_label_filename(first.stem)) == (
+        stem,
+        external_id,
+        yolo_file,
+    )
+    assert second.stem == stem.replace("_label1", "_label2")
+
+
+def test_an_image_with_a_single_label_keeps_its_name():
+    asset = {"externalId": "one.jpg", "latestLabel": {"jsonResponse": RESPONSE}}
+
+    assert [file.stem for file in asset_label_files(asset, "IMAGE", ["BOX_JOB"])] == ["one.jpg"]
+
+
 @pytest.mark.parametrize("key", [str, int])
 def test_a_video_gets_a_file_per_frame_with_a_shape_of_the_jobs(key):
     label = {

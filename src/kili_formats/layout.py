@@ -211,18 +211,22 @@ def asset_label_files(
     """The files an export writes for an asset: one per label of an image; for a video, one per
     label and frame holding a shape of `job_ids`, frames with none left out.
 
-    Several labels are told apart by their suffix, `<name>_label<n>`, their images shared. A
-    video's frames are named after `frame_count`, the video's number of frames, or the frames its
-    labels cover when it is not known.
+    Several labels are told apart by their suffix, `<name>_label<n>`, their images shared; an
+    image's goes before its image extension, `two_label1.jpg`, so that its YOLO label file is
+    `two_label1.txt`. A video's frames are named after `frame_count`, the video's number of frames,
+    or the frames its labels cover when it is not known.
     """
     labels = labels_of(asset)
     external_id = safe_path(asset["externalId"])
     files = []
     if input_type != "VIDEO":
+        suffix = PurePosixPath(external_id).suffix
+        extension = suffix if suffix.lower() in IMAGE_EXTENSIONS else ""
+        name = external_id[: len(external_id) - len(extension)]
         for index, label in enumerate(labels, start=1):
             files.append(
                 LabelFile(
-                    f"{external_id}{label_suffix(index, len(labels))}",
+                    f"{name}{label_suffix(index, len(labels))}{extension}",
                     external_id,
                     None,
                     with_annotation_types(label.get("jsonResponse") or {}, json_interface),
