@@ -534,15 +534,23 @@ def yolo_folders(
     return folders
 
 
-def yolo_readme_notes(folders: Dict[str, YoloFolder]) -> List[str]:
-    """What the README says of a YOLO export whose datasets have folders of their own."""
-    if all(not path for path in folders):
-        return []
-    return [
-        "Each dataset's folder holds its data.yaml and labels/; the images are shared, in images/ "
-        "at the archive's root. YOLO reads a dataset's labels next to its images: to train on one, "
-        "put its labels/ beside images/ (or images/ inside its folder)."
-    ]
+def yolo_readme_notes(folders: Dict[str, YoloFolder], several_labels: bool = False) -> List[str]:
+    """What the README says of a YOLO export whose datasets have folders of their own, or that
+    holds an asset with several labels."""
+    notes = []
+    if any(folders):
+        notes.append(
+            "Each dataset's folder holds its data.yaml and labels/; the images are shared, in "
+            "images/ at the archive's root. YOLO reads a dataset's labels next to its images: to "
+            "train on one, put its labels/ beside images/ (or images/ inside its folder)."
+        )
+    if several_labels:
+        notes.append(
+            "An asset with several labels has one copy of its image, or of a video's frame, per "
+            "label, named after the label's file: images/<name>_label<n>.<extension> beside "
+            "labels/<name>_label<n>.txt. A label with no shape makes its copy a background image."
+        )
+    return notes
 
 
 def yolo_class_file(folder: YoloFolder, label_format: LayoutFormat) -> Tuple[str, str]:
