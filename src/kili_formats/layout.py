@@ -219,8 +219,9 @@ def asset_label_files(
 
     Several labels are told apart by their suffix, `<name>_label<n>`, all of the same image, which
     a YOLO export copies under each name; an image's suffix goes before its image extension,
-    `two_label1.jpg`, so that its YOLO label file is `two_label1.txt`. A video's frames are named after `frame_count`, the video's number of frames,
-    or the frames its labels cover when it is not known.
+    `two_label1.jpg`, so that its YOLO label file is `two_label1.txt`. A video's frames are named
+    after `frame_count`, the video's number of frames, or the frames its labels cover when it is
+    not known.
     """
     labels = labels_of(asset)
     external_id = safe_path(asset["externalId"])
