@@ -375,6 +375,16 @@ def test_a_dataset_in_a_folder_finds_the_shared_images_above_it():
     assert not yolo_readme_notes(yolo_folders(INTERFACE, "yolo_v4", split=False))
 
 
+@pytest.mark.parametrize("format_", ["yolo_v4", "yolo_v8"])
+def test_the_readme_says_an_asset_with_several_labels_has_an_image_per_label(format_):
+    folders = yolo_folders(INTERFACE, format_, split=False)
+
+    notes = yolo_readme_notes(folders, several_labels=True)
+
+    assert notes[:-1] == yolo_readme_notes(folders)
+    assert "images/<name>_label<n>.<extension> beside labels/<name>_label<n>.txt" in notes[-1]
+
+
 def test_a_label_file_is_named_after_its_image_its_extension_aside():
     assert yolo_label_filename("car.JPG") == "car.txt"
     assert yolo_label_filename("scan.tif") == "scan.txt"
