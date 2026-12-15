@@ -11,6 +11,7 @@ import json
 import mimetypes
 import os
 import threading
+import unicodedata
 from datetime import datetime
 from pathlib import PurePosixPath
 from typing import (
@@ -183,12 +184,21 @@ class ExportNames:
     `photo.jpg`, and a YOLO label file drops the image extension, so `photo.jpg` and `photo.png`
     both label `photo.txt`. A name the export already gave is numbered before its extension,
     `photo_2.jpg`, the asset that took it first keeping it; a number may be another asset's own
-    name, which is then numbered in turn. Names are compared case-folded: macOS and Windows extract
-    `case.jpg` and `case.JPG` as one file.
+    name, which is then numbered in turn. Names are compared as macOS and Windows extract them:
+    case aside (`case.jpg` and `case.JPG`), in one Unicode form, and as one path.
 
-    An export builds one and takes from it, in its assets' order, the name of each file it writes
-    for an image asset. A video's frames keep the names `frame_name` gives them. Two calls never
-    return one name, from any thread; which asset keeps the plain name follows the calls' order.
+    An export builds one for its whole run, and takes from it in its assets' order, never from
+    download threads, so that two runs name alike:
+
+    - COCO and Pascal VOC `take` the path each image is saved under, from `image_filename`. COCO
+      also takes the path `data/<external id>` an image left at its URL is named after, and lays
+      that image out under the name it got; Pascal VOC also takes each XML's path.
+    - YOLO takes `take_yolo_name` once per image asset with a label and lays its files out from
+      that name; its image is saved under its label file's name, never taken.
+    - A name taken for a file the export does not write is given back.
+
+    A video's frames keep the names `frame_name` gives them. A name is never given twice, whichever
+    thread asks.
     """
 
     def __init__(self) -> None:
@@ -197,7 +207,7 @@ class ExportNames:
 
     def take(self, path: str, exists: Optional[Callable[[str], bool]] = None) -> str:
         """`path`, numbered before its extension (`photo_2.jpg`) while the export already gave it,
-        case aside, or `exists` finds a file there; given from then on.
+        or `exists` finds a file there; given from then on.
 
         Args:
             path: the file's path, from any folder all of the export's paths share.
@@ -205,33 +215,53 @@ class ExportNames:
                 `os.path.exists` for a folder a video's frames are written to as well.
         """
         root, extension = os.path.splitext(path)
-        return self._take(root, extension, exists)
+        with self._lock:
+            name, count = path, 1
+            while _name_key(name) in self._taken or (exists is not None and exists(name)):
+                count += 1
+                name = f"{root}_{count}{extension}"
+            self._taken.add(_name_key(name))
+            return name
 
-    def take_yolo_name(self, external_id: str) -> str:
-        """The name an image asset's YOLO files are laid out from, in place of its external id
-        (`asset_label_files`): its external id, or once the export gave its name, image extension
-        aside, that name numbered before its image extension (`photo_2.png`). YOLO pairs an image
-        with the label file of its name, image extension aside."""
+    def take_yolo_name(self, external_id: str, label_count: int = 1) -> str:
+        """The name an image asset of `label_count` labels lays its YOLO files out from, in place
+        of its external id (`asset_label_files`): its external id, or once the export gave its
+        name or one of its label files' names, image extension aside, its name numbered before its
+        image extension (`photo_2.png`). YOLO pairs an image with the label file of its name, image
+        extension aside. An asset with no label writes no file and takes no name."""
+        if label_count < 1:
+            return external_id
         name = safe_path(external_id)
         extension = _image_extension(name)
         stem = name[: -len(extension)] if extension else name
-        unique = self._take(stem, "", None)
+        with self._lock:
+            unique, count = stem, 1
+            while any(key in self._taken for key in _yolo_keys(unique, label_count)):
+                count += 1
+                unique = f"{stem}_{count}"
+            self._taken.update(_yolo_keys(unique, label_count))
         return external_id if unique == stem else f"{unique}{extension}"
 
     def give_back(self, path: str) -> None:
-        """Frees a name `take` gave, for a file the export did not write: a later asset named alike
+        """Frees a path `take` gave, for a file the export did not write: a later asset named alike
         then keeps its plain name."""
         with self._lock:
-            self._taken.discard(path.casefold())
+            self._taken.discard(_name_key(path))
 
-    def _take(self, root: str, extension: str, exists: Optional[Callable[[str], bool]]) -> str:
-        with self._lock:
-            name, count = f"{root}{extension}", 1
-            while name.casefold() in self._taken or (exists is not None and exists(name)):
-                count += 1
-                name = f"{root}_{count}{extension}"
-            self._taken.add(name.casefold())
-            return name
+
+def _name_key(name: str) -> str:
+    """`name` as macOS and Windows tell files apart: case aside, in one Unicode form, as one
+    path."""
+    return unicodedata.normalize("NFC", os.path.normpath(name)).casefold()
+
+
+def _yolo_keys(name: str, label_count: int) -> Set[str]:
+    """The names an image asset named `name` (image extension aside) holds in a YOLO export: its
+    own, and its label files' when it has several labels."""
+    return {
+        _name_key(f"{name}{label_suffix(index, label_count)}")
+        for index in range(1, label_count + 1)
+    } | {_name_key(name)}
 
 
 def label_frame_count(label: Dict) -> int:

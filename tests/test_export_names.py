@@ -89,6 +89,21 @@ def test_names_differing_by_case_alone_are_one_name():
     assert names.take("photos/photo.jpg") == "photos/photo_2.jpg"
 
 
+def test_names_in_two_unicode_forms_are_one_name():
+    names = ExportNames()
+    composed, decomposed = "café.jpg", "café.jpg"
+
+    assert names.take(composed) == composed
+    assert names.take(decomposed) == "café_2.jpg"
+
+
+def test_one_path_spelled_two_ways_is_one_name():
+    names = ExportNames()
+
+    assert names.take(os.path.join("data", "photo.jpg")) == os.path.join("data", "photo.jpg")
+    assert names.take("data/./photo.jpg") == "data/./photo_2.jpg"
+
+
 def test_a_number_may_be_another_asset_s_name_which_is_then_numbered_in_turn():
     names = ExportNames()
 
@@ -151,6 +166,28 @@ def test_a_yolo_name_is_numbered_when_taken_image_extension_aside(external_ids, 
     names = ExportNames()
 
     assert [names.take_yolo_name(external_id) for external_id in external_ids] == yolo_names
+
+
+@pytest.mark.parametrize(
+    ("assets", "yolo_names"),
+    [
+        # An asset with several labels writes <name>_label<n>.txt: a later asset named like one
+        # of those is numbered, as is a numbered name meeting one
+        (
+            [("dup.jpg", 1), ("dup", 2), ("dup_2_label1.png", 1)],
+            ["dup.jpg", "dup_2", "dup_2_label1_2.png"],
+        ),
+        ([("x.jpg", 2), ("x_label1.jpg", 1)], ["x.jpg", "x_label1_2.jpg"]),
+        ([("x_label1.jpg", 1), ("x.jpg", 2)], ["x_label1.jpg", "x_2.jpg"]),
+        ([("x.jpg", 2), ("x.png", 3)], ["x.jpg", "x_2.png"]),
+        # An asset with no label writes nothing and takes no name
+        ([("photo.jpg", 0), ("photo.png", 1)], ["photo.jpg", "photo.png"]),
+    ],
+)
+def test_a_yolo_name_is_numbered_until_none_of_its_label_files_is_taken(assets, yolo_names):
+    names = ExportNames()
+
+    assert [names.take_yolo_name(external_id, count) for external_id, count in assets] == yolo_names
 
 
 def test_coco_gives_each_image_its_own_file(tmp_path):
@@ -251,10 +288,12 @@ def test_yolo_gives_each_image_its_own_label_file(tmp_path):
         *[(external_id, content_type, [LABEL]) for external_id, content_type in ASSETS],
         ("dup.jpg", "image/jpeg", [LABEL]),
         ("dup", "image/jpeg", [LABEL, LABEL]),
+        # Named like one of dup's label files once numbered
+        ("dup_2_label1.png", "image/png", [LABEL]),
     ]
     pairs = []
     for width, (external_id, content_type, labels) in enumerate(assets, start=10):
-        name = names.take_yolo_name(external_id)
+        name = names.take_yolo_name(external_id, len(labels))
         asset = {"externalId": name, "latestLabels": labels}
         for file in asset_label_files(asset, "IMAGE", ["BOX_JOB"]):
             label_file = yolo_label_filename(file.stem)
@@ -271,6 +310,7 @@ def test_yolo_gives_each_image_its_own_label_file(tmp_path):
         ("dup.txt", "dup.jpg"),
         ("dup_2_label1.txt", "dup_2_label1.jpg"),
         ("dup_2_label2.txt", "dup_2_label2.jpg"),
+        ("dup_2_label1_2.txt", "dup_2_label1_2.png"),
     ]
     label_files = [label_file for label_file, _ in pairs]
     assert _distinct_case_aside(label_files)
@@ -285,4 +325,5 @@ def test_yolo_gives_each_image_its_own_label_file(tmp_path):
         15,
         16,
         16,
+        17,
     ]
