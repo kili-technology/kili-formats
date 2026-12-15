@@ -1,0 +1,288 @@
+import os
+import time
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from kili_formats import (
+    convert_from_kili_to_coco_format,
+    convert_from_kili_to_voc_format,
+)
+from kili_formats.layout import (
+    ExportNames,
+    asset_label_files,
+    image_filename,
+    yolo_label_filename,
+)
+from kili_formats.tool.naming import safe_path
+
+BOX_JOB = {
+    "mlTask": "OBJECT_DETECTION",
+    "tools": ["rectangle"],
+    "content": {"categories": {"A": {"name": "A"}}},
+    "instruction": "",
+    "isChild": False,
+    "required": True,
+}
+JOBS = {"BOX_JOB": BOX_JOB}
+BOX = {
+    "type": "rectangle",
+    "categories": [{"name": "A"}],
+    "boundingPoly": [
+        {
+            "normalizedVertices": [
+                {"x": 0.1, "y": 0.3},
+                {"x": 0.1, "y": 0.1},
+                {"x": 0.3, "y": 0.1},
+                {"x": 0.3, "y": 0.3},
+            ]
+        }
+    ],
+}
+LABEL = {"jsonResponse": {"BOX_JOB": {"annotations": [BOX]}}}
+
+# Image assets whose names differ by an extension or by case, in the order an export reads them,
+# with the content type their media is served with
+ASSETS = [
+    ("photo", "image/jpeg"),
+    ("photo.jpg", "image/jpeg"),
+    ("photo.png", "image/png"),
+    ("case.jpg", "image/jpeg"),
+    ("case.JPG", "image/jpeg"),
+]
+
+
+def _save_image(path: str, width: int) -> None:
+    """An image `width` pixels wide: its width tells which asset's it is."""
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (width, 4)).save(path, format="PNG" if path.endswith(".png") else "JPEG")
+
+
+def _width(path: Path) -> int:
+    with Image.open(path) as image:
+        return image.width
+
+
+def _distinct_case_aside(names):
+    return len({name.casefold() for name in names}) == len(names)
+
+
+def test_the_first_to_take_a_name_keeps_it_the_next_ones_are_numbered():
+    names = ExportNames()
+
+    assert [names.take("data/photo.jpg") for _ in range(3)] == [
+        "data/photo.jpg",
+        "data/photo_2.jpg",
+        "data/photo_3.jpg",
+    ]
+
+
+def test_names_differing_by_case_alone_are_one_name():
+    names = ExportNames()
+
+    assert names.take("case.jpg") == "case.jpg"
+    assert names.take("case.JPG") == "case_2.JPG"
+    assert names.take("Photos/photo.jpg") == "Photos/photo.jpg"
+    assert names.take("photos/photo.jpg") == "photos/photo_2.jpg"
+
+
+def test_a_number_may_be_another_asset_s_name_which_is_then_numbered_in_turn():
+    names = ExportNames()
+
+    assert [names.take(name) for name in ("photo.jpg", "photo.jpg", "photo_2.jpg")] == [
+        "photo.jpg",
+        "photo_2.jpg",
+        "photo_2_2.jpg",
+    ]
+
+
+def test_a_name_a_file_already_has_is_numbered(tmp_path):
+    (tmp_path / "photo_1.jpg").write_bytes(b"a frame the export wrote without a name")
+    names = ExportNames()
+
+    assert names.take(str(tmp_path / "photo_1.jpg"), os.path.exists) == str(
+        tmp_path / "photo_1_2.jpg"
+    )
+    assert names.take(str(tmp_path / "other.jpg"), os.path.exists) == str(tmp_path / "other.jpg")
+
+
+def test_a_name_given_back_is_free_again():
+    names = ExportNames()
+    names.take("photo.jpg")
+
+    names.give_back("PHOTO.JPG")
+
+    assert names.take("photo.jpg") == "photo.jpg"
+
+
+def test_two_threads_never_get_one_name():
+    names = ExportNames()
+
+    def slow_take(_):
+        # A check that waits between seeing a name free and taking it
+        return names.take("photo.jpg", lambda _: time.sleep(0.001) or False)
+
+    with ThreadPoolExecutor(8) as pool:
+        taken = list(pool.map(slow_take, range(40)))
+
+    assert _distinct_case_aside(taken)
+
+
+@pytest.mark.parametrize(
+    ("external_ids", "yolo_names"),
+    [
+        (
+            ["photo", "photo.jpg", "photo.png", "PHOTO.JPEG"],
+            ["photo", "photo_2.jpg", "photo_3.png", "PHOTO_4.JPEG"],
+        ),
+        (["case.jpg", "case.JPG"], ["case.jpg", "case_2.JPG"]),
+        # A name that is not an image's is kept whole, as YOLO's label file keeps it
+        (["archive.tar.gz", "archive.tar.gz"], ["archive.tar.gz", "archive.tar.gz_2"]),
+        (["folder/photo.jpg", "folder/photo.png"], ["folder/photo.jpg", "folder/photo_2.png"]),
+        # Free, the external id is given back as it is; numbered, its name inside the export
+        (["../photo.jpg", "photo.png"], ["../photo.jpg", "photo_2.png"]),
+        (["photo.jpg", "../photo.png"], ["photo.jpg", "photo_2.png"]),
+    ],
+)
+def test_a_yolo_name_is_numbered_when_taken_image_extension_aside(external_ids, yolo_names):
+    names = ExportNames()
+
+    assert [names.take_yolo_name(external_id) for external_id in external_ids] == yolo_names
+
+
+def test_coco_gives_each_image_its_own_file(tmp_path):
+    """Laid out as an export lays COCO out: each image saved under a name of its own, which
+    labels.json names."""
+    names = ExportNames()
+    data = tmp_path / "data"
+    assets = []
+    for width, (external_id, content_type) in enumerate(ASSETS, start=10):
+        path = names.take(str(data / image_filename(external_id, content_type)), os.path.exists)
+        _save_image(path, width)
+        assets.append(
+            {"externalId": external_id, "content": path, "jsonContent": "", "latestLabel": LABEL}
+        )
+
+    labels = convert_from_kili_to_coco_format(JOBS, assets, "project", "IMAGE", None, merged=True)
+
+    file_names = [image["file_name"] for image in labels["images"]]
+    assert file_names == [
+        "data/photo.jpg",
+        "data/photo_2.jpg",
+        "data/photo.png",
+        "data/case.jpg",
+        "data/case_2.JPG",
+    ]
+    assert _distinct_case_aside(file_names)
+    assert [_width(tmp_path / file_name) for file_name in file_names] == [10, 11, 12, 13, 14]
+
+
+def test_coco_names_an_image_left_at_its_url_apart_from_the_saved_ones(tmp_path):
+    names = ExportNames()
+    data = tmp_path / "data"
+    saved = names.take(str(data / image_filename("photo", "image/jpeg")), os.path.exists)
+    _save_image(saved, 10)
+    # Not downloaded: labels.json names it after its external id, which the export numbers
+    remote = names.take(str(data / safe_path("photo.jpg")), os.path.exists)
+    assets = [
+        {"externalId": "photo", "content": saved, "jsonContent": "", "latestLabel": LABEL},
+        {
+            "externalId": os.path.relpath(remote, data),
+            "content": "https://example.com/photo.jpg",
+            "jsonContent": "",
+            "resolution": {"width": 11, "height": 4},
+            "latestLabel": LABEL,
+        },
+    ]
+
+    labels = convert_from_kili_to_coco_format(JOBS, assets, "project", "IMAGE", None, merged=True)
+
+    assert [image["file_name"] for image in labels["images"]] == [
+        "data/photo.jpg",
+        "data/photo_2.jpg",
+    ]
+
+
+def test_pascal_voc_gives_each_image_its_own_file_and_xml(tmp_path):
+    """Laid out as an export lays Pascal VOC out: each image and each XML under a name of its own,
+    each XML naming its image."""
+    names = ExportNames()
+    images, xmls = tmp_path / "images", []
+    for width, (external_id, content_type) in enumerate(ASSETS, start=10):
+        asset = {"externalId": external_id, "latestLabel": LABEL}
+        image = names.take(str(images / image_filename(external_id, content_type)), os.path.exists)
+        _save_image(image, width)
+        for file in asset_label_files(asset, "IMAGE", ["BOX_JOB"], json_interface={"jobs": JOBS}):
+            xml = names.take(str(tmp_path / "labels" / f"{file.stem}.xml"), os.path.exists)
+            Path(xml).parent.mkdir(parents=True, exist_ok=True)
+            Path(xml).write_text(
+                convert_from_kili_to_voc_format(
+                    file.json_response,
+                    width,
+                    4,
+                    {"filename": os.path.relpath(image, images)},
+                    ["BOX_JOB"],
+                ),
+                encoding="utf8",
+            )
+            xmls.append(Path(xml))
+
+    assert [xml.relative_to(tmp_path).as_posix() for xml in xmls] == [
+        "labels/photo.xml",
+        "labels/photo.jpg.xml",
+        "labels/photo.png.xml",
+        "labels/case.jpg.xml",
+        "labels/case.JPG_2.xml",
+    ]
+    filenames = [ET.parse(xml).getroot().findtext("filename") or "" for xml in xmls]
+    assert filenames == ["photo.jpg", "photo_2.jpg", "photo.png", "case.jpg", "case_2.JPG"]
+    assert _distinct_case_aside([xml.name for xml in xmls]) and _distinct_case_aside(filenames)
+    assert [_width(images / filename) for filename in filenames] == [10, 11, 12, 13, 14]
+
+
+def test_yolo_gives_each_image_its_own_label_file(tmp_path):
+    """Laid out as an export lays YOLO out: each image asset under a name of its own, image
+    extension aside, its image saved under its label file's name."""
+    names = ExportNames()
+    assets = [
+        *[(external_id, content_type, [LABEL]) for external_id, content_type in ASSETS],
+        ("dup.jpg", "image/jpeg", [LABEL]),
+        ("dup", "image/jpeg", [LABEL, LABEL]),
+    ]
+    pairs = []
+    for width, (external_id, content_type, labels) in enumerate(assets, start=10):
+        name = names.take_yolo_name(external_id)
+        asset = {"externalId": name, "latestLabels": labels}
+        for file in asset_label_files(asset, "IMAGE", ["BOX_JOB"]):
+            label_file = yolo_label_filename(file.stem)
+            image = image_filename(file.stem, content_type)
+            _save_image(str(tmp_path / "images" / image), width)
+            pairs.append((label_file, image))
+
+    assert pairs == [
+        ("photo.txt", "photo.jpg"),
+        ("photo_2.txt", "photo_2.jpg"),
+        ("photo_3.txt", "photo_3.png"),
+        ("case.txt", "case.jpg"),
+        ("case_2.txt", "case_2.JPG"),
+        ("dup.txt", "dup.jpg"),
+        ("dup_2_label1.txt", "dup_2_label1.jpg"),
+        ("dup_2_label2.txt", "dup_2_label2.jpg"),
+    ]
+    label_files = [label_file for label_file, _ in pairs]
+    assert _distinct_case_aside(label_files)
+    # YOLO reads an image's labels in the label file of its name, image extension aside
+    assert [yolo_label_filename(image) for _, image in pairs] == label_files
+    assert [_width(tmp_path / "images" / image) for _, image in pairs] == [
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        16,
+    ]

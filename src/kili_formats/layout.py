@@ -1,6 +1,6 @@
 """The layout of an export: which jobs a format takes, which labels and frames of an asset it
-writes and under which names, the YOLO datasets with their class and label files, the ontology
-versions its labels were made with, and the files beside them.
+writes and under which names, no two assets under one, the YOLO datasets with their class and
+label files, the ontology versions its labels were made with, and the files beside them.
 
 The export service and the SDK both lay their exports out with these, so that they write the same
 files; each only fetches the assets, downloads their media and writes what these return. This
@@ -9,9 +9,22 @@ module is public: both import it, so a change to its names or signatures is a ve
 
 import json
 import mimetypes
+import os
+import threading
 from datetime import datetime
 from pathlib import PurePosixPath
-from typing import Dict, List, Literal, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import (
+    Callable,
+    Dict,
+    List,
+    Literal,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 
 from kili_formats.exceptions import MissingAssetSizeError, MissingPageSizesError
 from kili_formats.format.yolo import (
@@ -161,6 +174,64 @@ def image_filename(name: str, content_type: Optional[str] = None) -> str:
     if mimetype.startswith("image/") or not (suffix and mimetypes.types_map.get(suffix)):
         return f"{name}{extension or ''}"
     return name
+
+
+class ExportNames:
+    """The names an export gave its assets' files, so that no two assets share one.
+
+    Two assets can map to one name: `photo`, a JPEG, is saved as `photo.jpg` like the asset
+    `photo.jpg`, and a YOLO label file drops the image extension, so `photo.jpg` and `photo.png`
+    both label `photo.txt`. A name the export already gave is numbered before its extension,
+    `photo_2.jpg`, the asset that took it first keeping it; a number may be another asset's own
+    name, which is then numbered in turn. Names are compared case-folded: macOS and Windows extract
+    `case.jpg` and `case.JPG` as one file.
+
+    An export builds one and takes from it, in its assets' order, the name of each file it writes
+    for an image asset. A video's frames keep the names `frame_name` gives them. Two calls never
+    return one name, from any thread; which asset keeps the plain name follows the calls' order.
+    """
+
+    def __init__(self) -> None:
+        self._taken: Set[str] = set()
+        self._lock = threading.Lock()
+
+    def take(self, path: str, exists: Optional[Callable[[str], bool]] = None) -> str:
+        """`path`, numbered before its extension (`photo_2.jpg`) while the export already gave it,
+        case aside, or `exists` finds a file there; given from then on.
+
+        Args:
+            path: the file's path, from any folder all of the export's paths share.
+            exists: whether a file the export wrote without taking its name is at a path, such as
+                `os.path.exists` for a folder a video's frames are written to as well.
+        """
+        root, extension = os.path.splitext(path)
+        return self._take(root, extension, exists)
+
+    def take_yolo_name(self, external_id: str) -> str:
+        """The name an image asset's YOLO files are laid out from, in place of its external id
+        (`asset_label_files`): its external id, or once the export gave its name, image extension
+        aside, that name numbered before its image extension (`photo_2.png`). YOLO pairs an image
+        with the label file of its name, image extension aside."""
+        name = safe_path(external_id)
+        extension = _image_extension(name)
+        stem = name[: -len(extension)] if extension else name
+        unique = self._take(stem, "", None)
+        return external_id if unique == stem else f"{unique}{extension}"
+
+    def give_back(self, path: str) -> None:
+        """Frees a name `take` gave, for a file the export did not write: a later asset named alike
+        then keeps its plain name."""
+        with self._lock:
+            self._taken.discard(path.casefold())
+
+    def _take(self, root: str, extension: str, exists: Optional[Callable[[str], bool]]) -> str:
+        with self._lock:
+            name, count = f"{root}{extension}", 1
+            while name.casefold() in self._taken or (exists is not None and exists(name)):
+                count += 1
+                name = f"{root}_{count}{extension}"
+            self._taken.add(name.casefold())
+            return name
 
 
 def label_frame_count(label: Dict) -> int:
