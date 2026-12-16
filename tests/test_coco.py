@@ -6,6 +6,7 @@ from typing import Sequence
 import pytest
 import requests
 from PIL import Image
+from shapely.geometry import Polygon
 
 from kili_formats.format import coco
 from kili_formats.format.coco import (
@@ -260,6 +261,9 @@ def test__get_coco_image_annotation_area_with_negative_polygons():
         assert coco_annotation["annotations"][0]["area"] == (960.0 * 540.0 / 2) - (
             576.0 * 324.0 / 2
         ) - (192.0 * 108.0 / 2)
+        # Each hole runs opposite to the outline: a reader that sums the polygon's signed area
+        # rather than filling it gets the same area
+        assert Polygon(polygon).area == pytest.approx(coco_annotation["annotations"][0]["area"])
 
 
 @pytest.mark.parametrize(
