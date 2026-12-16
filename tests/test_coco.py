@@ -16,6 +16,7 @@ from kili_formats.format.coco import (
 from kili_formats.types import Job
 
 from .helpers import coco as helpers
+from .helpers.geometry import inside
 
 
 def test__get_coco_image_annotations():
@@ -244,11 +245,15 @@ def test__get_coco_image_annotation_area_with_negative_polygons():
         )
 
         assert coco_annotation["annotations"][0]["bbox"] == [0, 0, 960, 540]
-        assert coco_annotation["annotations"][0]["segmentation"] == [
-            [0.0, 0.0, 960.0, 0.0, 0.0, 540.0],
-            [192.0, 108.0, 768.0, 108.0, 192.0, 432.0],
-            [0.0, 0.0, 192.0, 0.0, 0.0, 108.0],
-        ]
+        # One polygon, each hole joined to the outline by a zero-width bridge: filled, the holes stay
+        # empty.
+        [segmentation] = coco_annotation["annotations"][0]["segmentation"]
+        polygon = list(zip(segmentation[::2], segmentation[1::2]))
+        assert len(polygon) == 3 + 2 * (3 + 2)
+        assert inside((100.0, 300.0), polygon)
+        assert inside((600.0, 100.0), polygon)
+        assert not inside((384.0, 216.0), polygon)
+        assert not inside((64.0, 36.0), polygon)
         # Here we have a positive triangle with 2 negative triangles inside, so the area is the
         # area of the positive triangle minus the area of the negative triangles.
         # Area of a triangle: base * height / 2

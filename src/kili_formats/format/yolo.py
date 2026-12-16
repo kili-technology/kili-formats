@@ -1,9 +1,7 @@
 from typing import Dict, List, Optional, Tuple
 
-from kili_formats.tool.base import reverse_rotation_vertices
+from kili_formats.tool.base import Point, bridge_hole, reverse_rotation_vertices
 from kili_formats.types import JobCategory, JobTool, YoloTask
-
-Point = Tuple[float, float]
 
 _YOLO_TASKS = (None, "detect", "obb", "segment")
 
@@ -94,7 +92,7 @@ def convert_from_kili_to_yolo_format(
         if task == "segment":
             for hole in bounding_poly[1:]:
                 if "normalizedVertices" in hole:
-                    ring = _bridge_hole(ring, _unrotated_ring(hole, rotation_val))
+                    ring = bridge_hole(ring, _unrotated_ring(hole, rotation_val))
             if len(ring) < 3:
                 continue
         converted_annotations.append((category_idx.id, *[c for point in ring for c in point]))
@@ -116,29 +114,3 @@ def _unrotated_ring(bounding_poly_item: Dict, rotation: int) -> List[Point]:
 
 def _clamp(value: float) -> float:
     return min(max(value, 0.0), 1.0)
-
-
-def _signed_area(ring: List[Point]) -> float:
-    """Twice the ring's signed area: its sign tells the ring's orientation."""
-    return sum(x_1 * y_2 - x_2 * y_1 for (x_1, y_1), (x_2, y_2) in zip(ring, ring[1:] + ring[:1]))
-
-
-def _bridge_hole(ring: List[Point], hole: List[Point]) -> List[Point]:
-    """One ring that walks `ring`, crosses to `hole`, walks the hole the other way round and comes
-    back: the bridge has no width, and filling the result leaves the hole empty, whichever fill
-    rule is used.
-
-    The bridge's two edges cancel out wherever it runs, so its ends only keep it short: the hole's
-    leftmost vertex and the ring's vertex closest to it, in linear time — a mask's outline can hold
-    thousands of vertices.
-    """
-    if len(hole) < 3:
-        return ring
-    if (_signed_area(ring) > 0) == (_signed_area(hole) > 0):
-        hole = hole[::-1]
-    j = min(range(len(hole)), key=lambda k: hole[k])
-    i = min(
-        range(len(ring)),
-        key=lambda k: (ring[k][0] - hole[j][0]) ** 2 + (ring[k][1] - hole[j][1]) ** 2,
-    )
-    return ring[: i + 1] + hole[j:] + hole[:j] + [hole[j], ring[i]] + ring[i + 1 :]

@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from kili_formats.media.image import get_frame_dimensions, get_image_dimensions
 from kili_formats.media.video import cut_video, get_video_dimensions
-from kili_formats.tool.base import reverse_rotation_vertices
+from kili_formats.tool.base import bridge_hole, reverse_rotation_vertices
 from kili_formats.tool.naming import frame_indexes, frame_name, safe_path
 from kili_formats.types import Job
 
@@ -372,14 +372,14 @@ def _get_coco_geometry_from_kili_bpoly(
     vertices_before_rotate = reverse_rotation_vertices(normalized_vertices, rotation_angle)
     p_x = [float(vertice["x"]) * asset_width for vertice in vertices_before_rotate]
     p_y = [float(vertice["y"]) * asset_height for vertice in vertices_before_rotate]
-    poly_vertices = [(float(x), float(y)) for x, y in zip(p_x, p_y)]
+    ring = [(float(x), float(y)) for x, y in zip(p_x, p_y)]
     x_min, y_min = round(min(p_x)), round(min(p_y))
     x_max, y_max = round(max(p_x)), round(max(p_y))
     bbox_width, bbox_height = x_max - x_min, y_max - y_min
     area = round(_get_shoelace_area(p_x, p_y))
-    polygons = [[p for vertice in poly_vertices for p in vertice]]
 
-    # Compute and remove negative area
+    # pycocotools fills an annotation's polygons as one union: each hole is joined to the outline
+    # instead, so that one polygon leaves it empty
     if len(bounding_poly) > 1:
         for negative_bounding_poly in bounding_poly[1:]:
             negative_normalized_vertices = negative_bounding_poly["normalizedVertices"]
@@ -395,10 +395,9 @@ def _get_coco_geometry_from_kili_bpoly(
                 for negative_vertice in negative_vertices_before_rotate
             ]
             area -= _get_shoelace_area(np_x, np_y)
-            poly_negative_vertices = [(float(x), float(y)) for x, y in zip(np_x, np_y)]
-            polygons.append([p for vertice in poly_negative_vertices for p in vertice])
+            ring = bridge_hole(ring, list(zip(np_x, np_y)))
     bbox = [int(x_min), int(y_min), int(bbox_width), int(bbox_height)]
-    return area, bbox, polygons
+    return area, bbox, [[c for vertice in ring for c in vertice]]
 
 
 def _get_coco_categories(cat_kili_id_to_coco_id, merged) -> List[CocoCategory]:
