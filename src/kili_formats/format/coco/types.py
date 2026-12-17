@@ -32,7 +32,7 @@ class CocoAnnotation(TypedDict):
     category_id: int
     bbox: List[int]
     segmentation: List[List[float]]  # [[x, y, x, y, x ...]]
-    area: int
+    area: float
     iscrowd: int
 
 

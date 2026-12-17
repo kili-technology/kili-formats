@@ -415,7 +415,7 @@ def _get_coco_categories(cat_kili_id_to_coco_id, merged) -> List[CocoCategory]:
     return categories_coco
 
 
-def _get_shoelace_area(x: List[float], y: List[float]):
+def _get_shoelace_area(x: List[float], y: List[float]) -> float:
     """The area a fill of the ring covers. Where the ring crosses or touches itself, it is the
     even-odd rule's, as pycocotools reads it: a loop inside the polygon is left empty, and so is a
     hole joined to the outline by a bridge. A bridge across a gap of the outline closes the gap
