@@ -20,14 +20,12 @@ from .types import (
 if TYPE_CHECKING:
     import numpy as np
     from shapely.geometry import Polygon
-    from shapely.ops import polygonize
     from shapely.validation import make_valid
 
 coco_installed = True
 try:
     import numpy as np
     from shapely.geometry import Polygon
-    from shapely.ops import polygonize
     from shapely.validation import make_valid
 except ImportError:
     coco_installed = False
@@ -417,21 +415,12 @@ def _get_coco_categories(cat_kili_id_to_coco_id, merged) -> List[CocoCategory]:
     return categories_coco
 
 
-# Shoelace formula, implementation from https://stackoverflow.com/a/30408825.
 def _get_shoelace_area(x: List[float], y: List[float]):
-    # Split self intersecting polygon into multiple polygons to compute area safely.
-    polygon = Polygon(np.c_[x, y])
-    polygons = polygonize(make_valid(polygon))
-
-    area = 0
-
-    for poly in polygons:
-        p_xx, p_yy = poly.exterior.coords.xy
-        p_x = p_xx.tolist()
-        p_y = p_yy.tolist()
-        area += 0.5 * np.abs(np.dot(p_x, np.roll(p_y, 1)) - np.dot(p_y, np.roll(p_x, 1)))
-
-    return area
+    """The area a fill of the ring covers. Where the ring crosses or touches itself, it is the
+    even-odd rule's, as pycocotools reads it: a loop inside the polygon is left empty, and so is a
+    hole joined to the outline by a bridge. A bridge across a gap of the outline closes the gap
+    off, which the area then counts."""
+    return make_valid(Polygon(np.c_[x, y])).area
 
 
 def _data_folder(path: Path, external_id: str) -> Path:

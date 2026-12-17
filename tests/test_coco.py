@@ -609,6 +609,34 @@ def test_get_coco_geometry_from_kili_bpoly():
     assert polygons == [[192.0, 108.0, 192.0, 432.0, 1536.0, 432.0, 1536.0, 108.0]]
 
 
+def _one_ring(*points):
+    return [{"normalizedVertices": [{"x": x, "y": y} for x, y in points]}]
+
+
+def test_get_coco_geometry_from_kili_bpoly_area_of_a_hole_bridged_into_the_outline():
+    # What a COCO import brings back from this export: the outline's first vertex, the hole and
+    # back, then the rest of the outline, all in one ring.
+    outline = [(0.1, 0.1), (0.9, 0.1), (0.9, 0.9), (0.1, 0.9)]
+    hole = [(0.4, 0.4), (0.4, 0.6), (0.6, 0.6), (0.6, 0.4)]
+    ring = _one_ring(outline[0], *hole, hole[0], outline[0], *outline[1:])
+
+    area, _, _ = _get_coco_geometry_from_kili_bpoly(ring, 1920, 1080, 0)
+
+    # The outline minus the hole
+    assert area == 1536 * 864 - 384 * 216
+
+
+def test_get_coco_geometry_from_kili_bpoly_area_of_a_polygon_going_twice_round_a_region():
+    # A 100 px square whose stroke goes on with a loop inside it, a quadrilateral of 2400 px²: the
+    # ring goes twice round the loop, and a fill leaves it empty.
+    square = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    loop = [(0.0, 0.0), (0.6, 0.2), (0.6, 0.6), (0.2, 0.6)]
+
+    area, _, _ = _get_coco_geometry_from_kili_bpoly(_one_ring(*square, *loop), 100, 100, 0)
+
+    assert area == 100 * 100 - 2400
+
+
 def test__get_kili_cat_id_to_coco_cat_id_mapping_with_split_jobs():
     jobs = {("DESSERT_JOB"): helpers.DESSERT_JOB}
 
