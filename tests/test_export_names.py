@@ -2,6 +2,7 @@ import os
 import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
+from itertools import permutations
 from pathlib import Path
 
 import pytest
@@ -178,6 +179,49 @@ def test_the_readme_gives_each_file_of_a_name_two_assets_met_with_its_asset():
     ]
 
 
+# Assets two by two alike in each of two folders, the second folder's name differing by case alone
+IN_FOLDERS = ["photo.jpg", "photo.JPG", "folder/photo.jpg", "Folder/photo.jpg"]
+IN_FOLDERS_LINES = [
+    "- folder/photo.jpg: folder/photo.jpg",
+    "- Folder/photo_2.jpg: Folder/photo.jpg",
+    "- photo.jpg: photo.jpg",
+    "- photo_2.JPG: photo.JPG",
+]
+
+
+def test_the_readme_gives_a_file_with_its_folder():
+    names = ExportNames()
+    root = os.path.join("tmp", "images")
+
+    taken = [names.take(os.path.join(root, *name.split("/")), name) for name in IN_FOLDERS]
+
+    assert _readme_lines(names) == IN_FOLDERS_LINES
+    written = {Path(os.path.relpath(path, root)).as_posix() for path in taken}
+    assert {line[2:].split(": ")[0] for line in _readme_lines(names)} == written
+
+
+def test_the_readme_gives_a_file_in_the_folder_it_is_written_to_whatever_its_external_id():
+    names = ExportNames()
+    for external_id in ("../photo.jpg", "/photo.jpg", "a\\photo.jpg", "a/photo.jpg"):
+        names.take(f"data/{safe_path(external_id)}", external_id)
+
+    assert _readme_lines(names) == [
+        "- a/photo.jpg: a\\photo.jpg",
+        "- a/photo_2.jpg: a/photo.jpg",
+        "- photo.jpg: ../photo.jpg",
+        "- photo_2.jpg: /photo.jpg",
+    ]
+
+
+def test_the_readme_gives_a_yolo_name_with_its_folder():
+    names = ExportNames()
+
+    for external_id in IN_FOLDERS:
+        names.take_yolo_name(external_id)
+
+    assert _readme_lines(names) == IN_FOLDERS_LINES
+
+
 def test_the_readme_says_nothing_when_no_two_assets_met():
     names = ExportNames()
     names.take("data/photo.jpg", "photo.jpg")
@@ -285,8 +329,8 @@ def test_the_readme_names_a_yolo_asset_s_files_as_they_are_written():
         names.take_yolo_name(external_id)
 
     assert _readme_lines(names) == [
-        "- photo.jpg: a\\photo.jpg",
-        "- photo_2.jpg: a/photo.jpg",
+        "- a/photo.jpg: a\\photo.jpg",
+        "- a/photo_2.jpg: a/photo.jpg",
         "- x.jpg: x.jpg/",
         "- x_2.jpg: x.jpg",
     ]
@@ -354,6 +398,21 @@ def test_coco_names_an_image_left_at_its_url_apart_from_the_saved_ones(tmp_path)
     assert _readme_lines(names) == ["- photo.jpg: photo", "- photo_2.jpg: photo.jpg"]
 
 
+def _take_voc_names(names: ExportNames, asset, content_type: str, folder: Path):
+    """The paths of an asset's image and of its XMLs, with their label files, as the class
+    docstring has an export take them."""
+    external_id = asset["externalId"]
+    plain = str(folder / "images" / image_filename(external_id, content_type))
+    image = names.take(plain, external_id, os.path.exists)
+    if image != plain:
+        asset = {**asset, "externalId": os.path.relpath(image, folder / "images")}
+    files = asset_label_files(asset, "IMAGE", ["BOX_JOB"], json_interface={"jobs": JOBS})
+    return image, [
+        (names.take(str(folder / "labels" / f"{file.stem}.xml"), external_id, os.path.exists), file)
+        for file in files
+    ]
+
+
 def test_pascal_voc_gives_each_image_its_own_file_and_xml(tmp_path):
     """Laid out as an export lays Pascal VOC out: each image and each XML under a name of its own,
     each XML naming its image."""
@@ -361,14 +420,9 @@ def test_pascal_voc_gives_each_image_its_own_file_and_xml(tmp_path):
     images, xmls = tmp_path / "images", []
     for width, (external_id, content_type) in enumerate(ASSETS, start=10):
         asset = {"externalId": external_id, "latestLabel": LABEL}
-        image = names.take(
-            str(images / image_filename(external_id, content_type)), external_id, os.path.exists
-        )
+        image, label_files = _take_voc_names(names, asset, content_type, tmp_path)
         _save_image(image, width)
-        for file in asset_label_files(asset, "IMAGE", ["BOX_JOB"], json_interface={"jobs": JOBS}):
-            xml = names.take(
-                str(tmp_path / "labels" / f"{file.stem}.xml"), external_id, os.path.exists
-            )
+        for xml, file in label_files:
             Path(xml).parent.mkdir(parents=True, exist_ok=True)
             Path(xml).write_text(
                 convert_from_kili_to_voc_format(
@@ -384,10 +438,10 @@ def test_pascal_voc_gives_each_image_its_own_file_and_xml(tmp_path):
 
     assert [xml.relative_to(tmp_path).as_posix() for xml in xmls] == [
         "labels/photo.xml",
-        "labels/photo.jpg.xml",
+        "labels/photo_2.jpg.xml",
         "labels/photo.png.xml",
         "labels/case.jpg.xml",
-        "labels/case.JPG_2.xml",
+        "labels/case_2.JPG.xml",
     ]
     filenames = [ET.parse(xml).getroot().findtext("filename") or "" for xml in xmls]
     assert filenames == ["photo.jpg", "photo_2.jpg", "photo.png", "case.jpg", "case_2.JPG"]
@@ -395,12 +449,30 @@ def test_pascal_voc_gives_each_image_its_own_file_and_xml(tmp_path):
     assert [_width(images / filename) for filename in filenames] == [10, 11, 12, 13, 14]
     assert _readme_lines(names) == [
         "- case.jpg: case.jpg",
-        "- case.jpg.xml: case.jpg",
-        "- case.JPG_2.xml: case.JPG",
         "- case_2.JPG: case.JPG",
         "- photo.jpg: photo",
         "- photo_2.jpg: photo.jpg",
     ]
+
+
+def test_no_pascal_voc_xml_has_the_name_of_another_asset_s_image(tmp_path):
+    """Whoever pairs the files by name gets an image's own boxes, in whatever order the assets
+    come."""
+    external_ids = ["photo", "photo.jpg", "photo_2", "photo_2.jpg", "case.jpg", "case.JPG"]
+    for order in permutations(external_ids, 4):
+        names = ExportNames()
+        image_assets, xmls = {}, []
+        for external_id in order:
+            asset = {"externalId": external_id, "latestLabel": LABEL}
+            image, files = _take_voc_names(names, asset, "image/jpeg", tmp_path)
+            image_assets[Path(image).name.casefold()] = external_id
+            xmls += [(Path(xml).name.casefold(), external_id) for xml, _ in files]
+
+        assert len(dict(xmls)) == len(order)
+        for xml, external_id in xmls:
+            name = xml.removesuffix(".xml")
+            for image in (name, f"{name}.jpg"):
+                assert image_assets.get(image, external_id) == external_id, order
 
 
 def test_yolo_gives_each_image_its_own_label_file(tmp_path):
