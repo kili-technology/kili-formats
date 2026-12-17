@@ -12,6 +12,7 @@ from kili_formats import (
     convert_from_kili_to_voc_format,
 )
 from kili_formats.layout import (
+    NAMED_APART,
     ExportNames,
     asset_label_files,
     image_filename,
@@ -70,10 +71,17 @@ def _distinct_case_aside(names):
     return len({name.casefold() for name in names}) == len(names)
 
 
+def _readme_lines(names: ExportNames, left_out=()):
+    """The lines of the README's note on the names two assets met, its first sentences aside."""
+    (note,) = names.readme_notes(left_out)
+    assert note.startswith(f"{NAMED_APART}\n")
+    return note.splitlines()[1:]
+
+
 def test_the_first_to_take_a_name_keeps_it_the_next_ones_are_numbered():
     names = ExportNames()
 
-    assert [names.take("data/photo.jpg") for _ in range(3)] == [
+    assert [names.take("data/photo.jpg", asset) for asset in ("a", "b", "c")] == [
         "data/photo.jpg",
         "data/photo_2.jpg",
         "data/photo_3.jpg",
@@ -83,31 +91,31 @@ def test_the_first_to_take_a_name_keeps_it_the_next_ones_are_numbered():
 def test_names_differing_by_case_alone_are_one_name():
     names = ExportNames()
 
-    assert names.take("case.jpg") == "case.jpg"
-    assert names.take("case.JPG") == "case_2.JPG"
-    assert names.take("Photos/photo.jpg") == "Photos/photo.jpg"
-    assert names.take("photos/photo.jpg") == "photos/photo_2.jpg"
+    assert names.take("case.jpg", "case.jpg") == "case.jpg"
+    assert names.take("case.JPG", "case.JPG") == "case_2.JPG"
+    assert names.take("Photos/photo.jpg", "Photos/photo.jpg") == "Photos/photo.jpg"
+    assert names.take("photos/photo.jpg", "photos/photo.jpg") == "photos/photo_2.jpg"
 
 
 def test_names_in_two_unicode_forms_are_one_name():
     names = ExportNames()
     composed, decomposed = "café.jpg", "café.jpg"
 
-    assert names.take(composed) == composed
-    assert names.take(decomposed) == "café_2.jpg"
+    assert names.take(composed, composed) == composed
+    assert names.take(decomposed, decomposed) == "café_2.jpg"
 
 
 def test_one_path_spelled_two_ways_is_one_name():
     names = ExportNames()
 
-    assert names.take(os.path.join("data", "photo.jpg")) == os.path.join("data", "photo.jpg")
-    assert names.take("data/./photo.jpg") == "data/./photo_2.jpg"
+    assert names.take(os.path.join("data", "photo.jpg"), "a") == os.path.join("data", "photo.jpg")
+    assert names.take("data/./photo.jpg", "b") == "data/./photo_2.jpg"
 
 
 def test_a_number_may_be_another_asset_s_name_which_is_then_numbered_in_turn():
     names = ExportNames()
 
-    assert [names.take(name) for name in ("photo.jpg", "photo.jpg", "photo_2.jpg")] == [
+    assert [names.take(name, name) for name in ("photo.jpg", "photo.jpg", "photo_2.jpg")] == [
         "photo.jpg",
         "photo_2.jpg",
         "photo_2_2.jpg",
@@ -118,19 +126,21 @@ def test_a_name_a_file_already_has_is_numbered(tmp_path):
     (tmp_path / "photo_1.jpg").write_bytes(b"a frame the export wrote without a name")
     names = ExportNames()
 
-    assert names.take(str(tmp_path / "photo_1.jpg"), os.path.exists) == str(
+    assert names.take(str(tmp_path / "photo_1.jpg"), "photo_1.jpg", os.path.exists) == str(
         tmp_path / "photo_1_2.jpg"
     )
-    assert names.take(str(tmp_path / "other.jpg"), os.path.exists) == str(tmp_path / "other.jpg")
+    assert names.take(str(tmp_path / "other.jpg"), "other.jpg", os.path.exists) == str(
+        tmp_path / "other.jpg"
+    )
 
 
 def test_a_name_given_back_is_free_again():
     names = ExportNames()
-    names.take("photo.jpg")
+    names.take("photo.jpg", "a")
 
     names.give_back("PHOTO.JPG")
 
-    assert names.take("photo.jpg") == "photo.jpg"
+    assert names.take("photo.jpg", "b") == "photo.jpg"
 
 
 def test_two_threads_never_get_one_name():
@@ -138,12 +148,71 @@ def test_two_threads_never_get_one_name():
 
     def slow_take(_):
         # A check that waits between seeing a name free and taking it
-        return names.take("photo.jpg", lambda _: time.sleep(0.001) or False)
+        return names.take("photo.jpg", "photo.jpg", lambda _: time.sleep(0.001) or False)
 
     with ThreadPoolExecutor(8) as pool:
         taken = list(pool.map(slow_take, range(40)))
 
     assert _distinct_case_aside(taken)
+
+
+def test_the_readme_gives_each_file_of_a_name_two_assets_met_with_its_asset():
+    names = ExportNames()
+    for path, external_id in [
+        # A JPEG with no extension, saved as photo.jpg
+        ("data/photo.jpg", "photo"),
+        ("data/photo.jpg", "photo.jpg"),
+        ("data/photo.png", "photo.png"),
+        ("data/photo_2.jpg", "photo_2.jpg"),
+        ("data/case.jpg", "case.jpg"),
+        ("data/case.JPG", "case.JPG"),
+    ]:
+        names.take(path, external_id)
+
+    assert _readme_lines(names) == [
+        "- case.jpg: case.jpg",
+        "- case_2.JPG: case.JPG",
+        "- photo.jpg: photo",
+        "- photo_2.jpg: photo.jpg",
+        "- photo_2_2.jpg: photo_2.jpg",
+    ]
+
+
+def test_the_readme_says_nothing_when_no_two_assets_met():
+    names = ExportNames()
+    names.take("data/photo.jpg", "photo.jpg")
+    names.take("data/photo.png", "photo.png")
+
+    assert names.readme_notes() == []
+
+
+def test_the_readme_gives_a_file_numbered_for_a_file_already_there(tmp_path):
+    (tmp_path / "photo_1.jpg").write_bytes(b"a frame the export wrote without a name")
+    names = ExportNames()
+
+    names.take(str(tmp_path / "photo_1.jpg"), "photo_1.jpg", os.path.exists)
+
+    assert _readme_lines(names) == ["- photo_1_2.jpg: photo_1.jpg"]
+
+
+def test_the_readme_leaves_out_the_assets_the_export_left_out():
+    names = ExportNames()
+    names.take("data/photo.jpg", "photo")
+    names.take("data/photo.jpg", "photo.jpg")
+
+    assert _readme_lines(names, left_out={"photo"}) == ["- photo_2.jpg: photo.jpg"]
+    assert names.readme_notes(left_out={"photo", "photo.jpg"}) == []
+
+
+def test_the_readme_leaves_out_a_name_given_back():
+    names = ExportNames()
+    names.take("data/photo.jpg", "photo")
+    numbered = names.take("data/photo.jpg", "photo.jpg")
+
+    names.give_back(numbered)
+
+    # The first keeps its line: its file is written
+    assert _readme_lines(names) == ["- photo.jpg: photo"]
 
 
 @pytest.mark.parametrize(
@@ -190,6 +259,39 @@ def test_a_yolo_name_is_numbered_until_none_of_its_label_files_is_taken(assets, 
     assert [names.take_yolo_name(external_id, count) for external_id, count in assets] == yolo_names
 
 
+def test_the_readme_gives_each_yolo_name_two_assets_met_with_its_asset():
+    names = ExportNames()
+    for external_id, label_count in [
+        ("photo.jpg", 1),
+        ("photo.png", 1),
+        ("x", 2),
+        ("x_label1.jpg", 1),
+        ("solo.jpg", 1),
+    ]:
+        names.take_yolo_name(external_id, label_count)
+
+    assert _readme_lines(names) == [
+        "- photo.jpg: photo.jpg",
+        "- photo_2.png: photo.png",
+        "- x: x",
+        "- x_label1_2.jpg: x_label1.jpg",
+    ]
+
+
+def test_the_readme_names_a_yolo_asset_s_files_as_they_are_written():
+    names = ExportNames()
+    # The first of each pair keeps its external id, which names no file as it is
+    for external_id in ("x.jpg/", "x.jpg", "a\\photo.jpg", "a/photo.jpg"):
+        names.take_yolo_name(external_id)
+
+    assert _readme_lines(names) == [
+        "- photo.jpg: a\\photo.jpg",
+        "- photo_2.jpg: a/photo.jpg",
+        "- x.jpg: x.jpg/",
+        "- x_2.jpg: x.jpg",
+    ]
+
+
 def test_coco_gives_each_image_its_own_file(tmp_path):
     """Laid out as an export lays COCO out: each image saved under a name of its own, which
     labels.json names."""
@@ -197,7 +299,9 @@ def test_coco_gives_each_image_its_own_file(tmp_path):
     data = tmp_path / "data"
     assets = []
     for width, (external_id, content_type) in enumerate(ASSETS, start=10):
-        path = names.take(str(data / image_filename(external_id, content_type)), os.path.exists)
+        path = names.take(
+            str(data / image_filename(external_id, content_type)), external_id, os.path.exists
+        )
         _save_image(path, width)
         assets.append(
             {"externalId": external_id, "content": path, "jsonContent": "", "latestLabel": LABEL}
@@ -215,15 +319,21 @@ def test_coco_gives_each_image_its_own_file(tmp_path):
     ]
     assert _distinct_case_aside(file_names)
     assert [_width(tmp_path / file_name) for file_name in file_names] == [10, 11, 12, 13, 14]
+    assert _readme_lines(names) == [
+        "- case.jpg: case.jpg",
+        "- case_2.JPG: case.JPG",
+        "- photo.jpg: photo",
+        "- photo_2.jpg: photo.jpg",
+    ]
 
 
 def test_coco_names_an_image_left_at_its_url_apart_from_the_saved_ones(tmp_path):
     names = ExportNames()
     data = tmp_path / "data"
-    saved = names.take(str(data / image_filename("photo", "image/jpeg")), os.path.exists)
+    saved = names.take(str(data / image_filename("photo", "image/jpeg")), "photo", os.path.exists)
     _save_image(saved, 10)
     # Not downloaded: labels.json names it after its external id, which the export numbers
-    remote = names.take(str(data / safe_path("photo.jpg")), os.path.exists)
+    remote = names.take(str(data / safe_path("photo.jpg")), "photo.jpg", os.path.exists)
     assets = [
         {"externalId": "photo", "content": saved, "jsonContent": "", "latestLabel": LABEL},
         {
@@ -241,6 +351,7 @@ def test_coco_names_an_image_left_at_its_url_apart_from_the_saved_ones(tmp_path)
         "data/photo.jpg",
         "data/photo_2.jpg",
     ]
+    assert _readme_lines(names) == ["- photo.jpg: photo", "- photo_2.jpg: photo.jpg"]
 
 
 def test_pascal_voc_gives_each_image_its_own_file_and_xml(tmp_path):
@@ -250,10 +361,14 @@ def test_pascal_voc_gives_each_image_its_own_file_and_xml(tmp_path):
     images, xmls = tmp_path / "images", []
     for width, (external_id, content_type) in enumerate(ASSETS, start=10):
         asset = {"externalId": external_id, "latestLabel": LABEL}
-        image = names.take(str(images / image_filename(external_id, content_type)), os.path.exists)
+        image = names.take(
+            str(images / image_filename(external_id, content_type)), external_id, os.path.exists
+        )
         _save_image(image, width)
         for file in asset_label_files(asset, "IMAGE", ["BOX_JOB"], json_interface={"jobs": JOBS}):
-            xml = names.take(str(tmp_path / "labels" / f"{file.stem}.xml"), os.path.exists)
+            xml = names.take(
+                str(tmp_path / "labels" / f"{file.stem}.xml"), external_id, os.path.exists
+            )
             Path(xml).parent.mkdir(parents=True, exist_ok=True)
             Path(xml).write_text(
                 convert_from_kili_to_voc_format(
@@ -278,6 +393,14 @@ def test_pascal_voc_gives_each_image_its_own_file_and_xml(tmp_path):
     assert filenames == ["photo.jpg", "photo_2.jpg", "photo.png", "case.jpg", "case_2.JPG"]
     assert _distinct_case_aside([xml.name for xml in xmls]) and _distinct_case_aside(filenames)
     assert [_width(images / filename) for filename in filenames] == [10, 11, 12, 13, 14]
+    assert _readme_lines(names) == [
+        "- case.jpg: case.jpg",
+        "- case.jpg.xml: case.jpg",
+        "- case.JPG_2.xml: case.JPG",
+        "- case_2.JPG: case.JPG",
+        "- photo.jpg: photo",
+        "- photo_2.jpg: photo.jpg",
+    ]
 
 
 def test_yolo_gives_each_image_its_own_label_file(tmp_path):
@@ -326,4 +449,14 @@ def test_yolo_gives_each_image_its_own_label_file(tmp_path):
         16,
         16,
         17,
+    ]
+    assert _readme_lines(names) == [
+        "- case.jpg: case.jpg",
+        "- case_2.JPG: case.JPG",
+        "- dup.jpg: dup.jpg",
+        "- dup_2: dup",
+        "- dup_2_label1_2.png: dup_2_label1.png",
+        "- photo: photo",
+        "- photo_2.jpg: photo.jpg",
+        "- photo_3.png: photo.png",
     ]

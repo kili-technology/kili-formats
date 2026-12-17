@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import PurePosixPath
 from typing import (
     Callable,
+    Collection,
     Dict,
     List,
     Literal,
@@ -177,6 +178,14 @@ def image_filename(name: str, content_type: Optional[str] = None) -> str:
     return name
 
 
+# The README's note on the files of a name two assets met, which `ExportNames.readme_notes` lists
+NAMED_APART = (
+    "Named apart, as files of these assets would have had one name, compared as macOS and Windows"
+    " compare names: all but the first were numbered before their extension. Each line gives the"
+    " name of an asset's files, then its external id."
+)
+
+
 class ExportNames:
     """The names an export gave its assets' files, so that no two assets share one.
 
@@ -196,31 +205,48 @@ class ExportNames:
     - YOLO takes `take_yolo_name` once per image asset with a label and lays its files out from
       that name; its image is saved under its label file's name, never taken.
     - A name taken for a file the export does not write is given back.
+    - The README writes `readme_notes`, given the external ids of the assets left out: each file
+      of a name two assets met, with its asset's external id, so that a numbered file leads back
+      to its asset.
 
     A video's frames keep the names `frame_name` gives them. A name is never given twice, whichever
     thread asks.
     """
 
     def __init__(self) -> None:
-        self._taken: Set[str] = set()
+        # Each name given, as `_name_key` compares it: the file's name and its asset's external id
+        self._files: Dict[str, Tuple[str, str]] = {}
+        # The names given that another asset met: the README lists them
+        self._alike: Set[str] = set()
         self._lock = threading.Lock()
 
-    def take(self, path: str, exists: Optional[Callable[[str], bool]] = None) -> str:
+    def take(
+        self, path: str, external_id: str, exists: Optional[Callable[[str], bool]] = None
+    ) -> str:
         """`path`, numbered before its extension (`photo_2.jpg`) while the export already gave it,
         or `exists` finds a file there; given from then on.
 
         Args:
             path: the file's path, from any folder all of the export's paths share.
+            external_id: the external id of the asset the file is of, which the README gives
+                beside the file's name when another asset met that name.
             exists: whether a file the export wrote without taking its name is at a path, such as
                 `os.path.exists` for a folder a video's frames are written to as well.
         """
         root, extension = os.path.splitext(path)
         with self._lock:
             name, count = path, 1
-            while _name_key(name) in self._taken or (exists is not None and exists(name)):
+            while True:
+                key = _name_key(name)
+                if key in self._files:
+                    self._alike.add(key)
+                elif exists is None or not exists(name):
+                    break
                 count += 1
                 name = f"{root}_{count}{extension}"
-            self._taken.add(_name_key(name))
+            self._files[key] = (os.path.basename(name), external_id)
+            if name != path:
+                self._alike.add(key)
             return name
 
     def take_yolo_name(self, external_id: str, label_count: int = 1) -> str:
@@ -236,17 +262,42 @@ class ExportNames:
         stem = name[: -len(extension)] if extension else name
         with self._lock:
             unique, count = stem, 1
-            while any(key in self._taken for key in _yolo_keys(unique, label_count)):
+            while met := _yolo_keys(unique, label_count) & self._files.keys():
+                self._alike.update(met)
                 count += 1
                 unique = f"{stem}_{count}"
-            self._taken.update(_yolo_keys(unique, label_count))
+            for key in _yolo_keys(unique, label_count):
+                self._files[key] = (os.path.basename(f"{unique}{extension}"), external_id)
+            if unique != stem:
+                self._alike.add(_name_key(unique))
         return external_id if unique == stem else f"{unique}{extension}"
 
     def give_back(self, path: str) -> None:
         """Frees a path `take` gave, for a file the export did not write: a later asset named alike
-        then keeps its plain name."""
+        then keeps its plain name, and the README does not list it."""
         with self._lock:
-            self._taken.discard(_name_key(path))
+            self._files.pop(_name_key(path), None)
+            self._alike.discard(_name_key(path))
+
+    def readme_notes(self, left_out: Collection[str] = ()) -> List[str]:
+        """The README's note on the names two assets met: each file of one on a line, with its
+        asset's external id; none when no two assets met.
+
+        Args:
+            left_out: the external ids of the assets the export left out, whose files are not in
+                it: their lines are left out too.
+        """
+        with self._lock:
+            files = {self._files[key] for key in self._alike}
+        files = {file for file in files if file[1] not in left_out}
+        if not files:
+            return []
+        lines = sorted(files, key=lambda file: (_name_key(file[0]), file[1]))
+        return [
+            NAMED_APART
+            + "\n"
+            + "\n".join(f"- {name}: {external_id}" for name, external_id in lines)
+        ]
 
 
 def _name_key(name: str) -> str:
