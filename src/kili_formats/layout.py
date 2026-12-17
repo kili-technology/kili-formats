@@ -1,6 +1,6 @@
 """The layout of an export: which jobs a format takes, which labels and frames of an asset it
-writes and under which names, the YOLO datasets with their class and label files, the ontology
-versions its labels were made with, and the files beside them.
+writes and under which names, no two assets under one, the YOLO datasets with their class and
+label files, the ontology versions its labels were made with, and the files beside them.
 
 The export service and the SDK both lay their exports out with these, so that they write the same
 files; each only fetches the assets, downloads their media and writes what these return. This
@@ -9,9 +9,24 @@ module is public: both import it, so a change to its names or signatures is a ve
 
 import json
 import mimetypes
+import os
+import threading
+import unicodedata
 from datetime import datetime
 from pathlib import PurePosixPath
-from typing import Dict, List, Literal, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import (
+    Callable,
+    Collection,
+    Dict,
+    List,
+    Literal,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 
 from kili_formats.exceptions import MissingAssetSizeError, MissingPageSizesError
 from kili_formats.format.yolo import (
@@ -161,6 +176,152 @@ def image_filename(name: str, content_type: Optional[str] = None) -> str:
     if mimetype.startswith("image/") or not (suffix and mimetypes.types_map.get(suffix)):
         return f"{name}{extension or ''}"
     return name
+
+
+# The README's note on the files of a name two assets met, which `ExportNames.readme_notes` lists
+NAMED_APART = (
+    "Named apart, as files of these assets would have had one name, compared as macOS and Windows"
+    " compare names: all but the first were numbered before their extension. Each line gives the"
+    " name of an asset's files, with its folder, then its external id."
+)
+
+
+class ExportNames:
+    """The names an export gave its assets' files, so that no two assets share one.
+
+    Two assets can map to one name: `photo`, a JPEG, is saved as `photo.jpg` like the asset
+    `photo.jpg`, and a YOLO label file drops the image extension, so `photo.jpg` and `photo.png`
+    both label `photo.txt`. A name the export already gave is numbered before its extension,
+    `photo_2.jpg`, the asset that took it first keeping it; a number may be another asset's own
+    name, which is then numbered in turn. Names are compared as macOS and Windows extract them:
+    case aside (`case.jpg` and `case.JPG`), in one Unicode form, and as one path.
+
+    An export skips an asset its pages return twice, as they do when another one is labelled
+    meanwhile: taken again, it would be written twice, under two names. It builds one `ExportNames`
+    for its whole run, and takes from it in its assets' order, never from download threads, so that
+    two runs name alike:
+
+    - COCO and Pascal VOC `take` the path each image is saved under, from `image_filename`. COCO
+      also takes the path `data/<external id>` an image left at its URL is named after, and lays
+      that image out under the name it got.
+    - Pascal VOC also takes each XML's path. Once an image is numbered, its asset's XMLs are laid
+      out from the image's name, given to `asset_label_files` as the external id: numbered apart,
+      an XML could have the name of another asset's image.
+    - YOLO takes `take_yolo_name` once per image asset with a label and lays its files out from
+      that name; its image is saved under its label file's name, never taken.
+    - A path taken for a file the export does not write is given back. A YOLO name stays taken.
+    - The README writes `readme_notes`, given the external ids of the assets left out: each file
+      of a name two assets met, with its asset's external id, so that a numbered file leads back
+      to its asset.
+
+    A video's frames keep the names `frame_name` gives them. A name is never given twice, whichever
+    thread asks.
+    """
+
+    def __init__(self) -> None:
+        # Each name given, as `_name_key` compares it: the file's name, with its folder inside the
+        # export's, and its asset's external id
+        self._files: Dict[str, Tuple[str, str]] = {}
+        # The names given that another asset met: the README lists them
+        self._alike: Set[str] = set()
+        self._lock = threading.Lock()
+
+    def take(
+        self, path: str, external_id: str, exists: Optional[Callable[[str], bool]] = None
+    ) -> str:
+        """`path`, numbered before its extension (`photo_2.jpg`) while the export already gave it,
+        or `exists` finds a file there; given from then on.
+
+        Args:
+            path: the file's path, from any folder all of the export's paths share.
+            external_id: the external id of the asset the file is of, which the README gives
+                beside the file's name when another asset met that name. The folders it holds are
+                those the README gives the file in.
+            exists: whether a file the export wrote without taking its name is at a path, such as
+                `os.path.exists` for a folder a video's frames are written to as well.
+        """
+        root, extension = os.path.splitext(path)
+        with self._lock:
+            name, count = path, 1
+            while True:
+                key = _name_key(name)
+                if key in self._files:
+                    self._alike.add(key)
+                elif exists is None or not exists(name):
+                    break
+                count += 1
+                name = f"{root}_{count}{extension}"
+            folder = PurePosixPath(safe_path(external_id)).parent
+            self._files[key] = (str(folder / os.path.basename(name)), external_id)
+            if name != path:
+                self._alike.add(key)
+            return name
+
+    def take_yolo_name(self, external_id: str, label_count: int = 1) -> str:
+        """The name an image asset of `label_count` labels lays its YOLO files out from, in place
+        of its external id (`asset_label_files`): its external id, or once the export gave its
+        name or one of its label files' names, image extension aside, its name numbered before its
+        image extension (`photo_2.png`). YOLO pairs an image with the label file of its name, image
+        extension aside. An asset with no label writes no file and takes no name."""
+        if label_count < 1:
+            return external_id
+        name = safe_path(external_id)
+        extension = _image_extension(name)
+        stem = name[: -len(extension)] if extension else name
+        with self._lock:
+            unique, count = stem, 1
+            while met := _yolo_keys(unique, label_count) & self._files.keys():
+                self._alike.update(met)
+                count += 1
+                unique = f"{stem}_{count}"
+            for key in _yolo_keys(unique, label_count):
+                self._files[key] = (f"{unique}{extension}", external_id)
+            if unique != stem:
+                self._alike.add(_name_key(unique))
+        return external_id if unique == stem else f"{unique}{extension}"
+
+    def give_back(self, path: str) -> None:
+        """Frees a path `take` gave, for a file the export did not write: a later asset named alike
+        then keeps its plain name, and the README does not list it. Not for a name
+        `take_yolo_name` gave, held without its image extension and with its label files'."""
+        with self._lock:
+            self._files.pop(_name_key(path), None)
+            self._alike.discard(_name_key(path))
+
+    def readme_notes(self, left_out: Collection[str] = ()) -> List[str]:
+        """The README's note on the names two assets met: each file of one on a line, with its
+        folder and its asset's external id; none when no two assets met.
+
+        Args:
+            left_out: the external ids of the assets the export left out, whose files are not in
+                it: their lines are left out too.
+        """
+        with self._lock:
+            files = {self._files[key] for key in self._alike}
+        files = {file for file in files if file[1] not in left_out}
+        if not files:
+            return []
+        lines = sorted(files, key=lambda file: (_name_key(file[0]), file[1]))
+        return [
+            NAMED_APART
+            + "\n"
+            + "\n".join(f"- {name}: {external_id}" for name, external_id in lines)
+        ]
+
+
+def _name_key(name: str) -> str:
+    """`name` as macOS and Windows tell files apart: case aside, in one Unicode form, as one
+    path."""
+    return unicodedata.normalize("NFC", os.path.normpath(name)).casefold()
+
+
+def _yolo_keys(name: str, label_count: int) -> Set[str]:
+    """The names an image asset named `name` (image extension aside) holds in a YOLO export: its
+    own, and its label files' when it has several labels."""
+    return {
+        _name_key(f"{name}{label_suffix(index, label_count)}")
+        for index in range(1, label_count + 1)
+    } | {_name_key(name)}
 
 
 def label_frame_count(label: Dict) -> int:
