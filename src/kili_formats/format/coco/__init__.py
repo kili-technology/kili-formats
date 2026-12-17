@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from kili_formats.media.image import get_frame_dimensions, get_image_dimensions
 from kili_formats.media.video import cut_video, get_video_dimensions
-from kili_formats.tool.base import reverse_rotation_vertices
+from kili_formats.tool.base import bridge_holes, reverse_rotation_vertices
 from kili_formats.tool.naming import frame_indexes, frame_name, safe_path
 from kili_formats.types import Job
 
@@ -20,14 +20,12 @@ from .types import (
 if TYPE_CHECKING:
     import numpy as np
     from shapely.geometry import Polygon
-    from shapely.ops import polygonize
     from shapely.validation import make_valid
 
 coco_installed = True
 try:
     import numpy as np
     from shapely.geometry import Polygon
-    from shapely.ops import polygonize
     from shapely.validation import make_valid
 except ImportError:
     coco_installed = False
@@ -372,14 +370,15 @@ def _get_coco_geometry_from_kili_bpoly(
     vertices_before_rotate = reverse_rotation_vertices(normalized_vertices, rotation_angle)
     p_x = [float(vertice["x"]) * asset_width for vertice in vertices_before_rotate]
     p_y = [float(vertice["y"]) * asset_height for vertice in vertices_before_rotate]
-    poly_vertices = [(float(x), float(y)) for x, y in zip(p_x, p_y)]
+    ring = [(float(x), float(y)) for x, y in zip(p_x, p_y)]
     x_min, y_min = round(min(p_x)), round(min(p_y))
     x_max, y_max = round(max(p_x)), round(max(p_y))
     bbox_width, bbox_height = x_max - x_min, y_max - y_min
     area = round(_get_shoelace_area(p_x, p_y))
-    polygons = [[p for vertice in poly_vertices for p in vertice]]
 
-    # Compute and remove negative area
+    # pycocotools fills an annotation's polygons as one union: each hole is joined to the outline
+    # instead, so that one polygon leaves it empty
+    holes = []
     if len(bounding_poly) > 1:
         for negative_bounding_poly in bounding_poly[1:]:
             negative_normalized_vertices = negative_bounding_poly["normalizedVertices"]
@@ -395,10 +394,10 @@ def _get_coco_geometry_from_kili_bpoly(
                 for negative_vertice in negative_vertices_before_rotate
             ]
             area -= _get_shoelace_area(np_x, np_y)
-            poly_negative_vertices = [(float(x), float(y)) for x, y in zip(np_x, np_y)]
-            polygons.append([p for vertice in poly_negative_vertices for p in vertice])
+            holes.append(list(zip(np_x, np_y)))
+    ring = bridge_holes(ring, holes)
     bbox = [int(x_min), int(y_min), int(bbox_width), int(bbox_height)]
-    return area, bbox, polygons
+    return area, bbox, [[c for vertice in ring for c in vertice]]
 
 
 def _get_coco_categories(cat_kili_id_to_coco_id, merged) -> List[CocoCategory]:
@@ -416,21 +415,12 @@ def _get_coco_categories(cat_kili_id_to_coco_id, merged) -> List[CocoCategory]:
     return categories_coco
 
 
-# Shoelace formula, implementation from https://stackoverflow.com/a/30408825.
-def _get_shoelace_area(x: List[float], y: List[float]):
-    # Split self intersecting polygon into multiple polygons to compute area safely.
-    polygon = Polygon(np.c_[x, y])
-    polygons = polygonize(make_valid(polygon))
-
-    area = 0
-
-    for poly in polygons:
-        p_xx, p_yy = poly.exterior.coords.xy
-        p_x = p_xx.tolist()
-        p_y = p_yy.tolist()
-        area += 0.5 * np.abs(np.dot(p_x, np.roll(p_y, 1)) - np.dot(p_y, np.roll(p_x, 1)))
-
-    return area
+def _get_shoelace_area(x: List[float], y: List[float]) -> float:
+    """The area a fill of the ring covers. Where the ring crosses or touches itself, it is the
+    even-odd rule's, as pycocotools reads it: a loop inside the polygon is left empty, and so is a
+    hole joined to the outline by a bridge. A bridge across a gap of the outline closes the gap
+    off, which the area then counts."""
+    return make_valid(Polygon(np.c_[x, y])).area
 
 
 def _data_folder(path: Path, external_id: str) -> Path:

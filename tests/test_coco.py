@@ -6,6 +6,7 @@ from typing import Sequence
 import pytest
 import requests
 from PIL import Image
+from shapely.geometry import Polygon
 
 from kili_formats.format import coco
 from kili_formats.format.coco import (
@@ -16,6 +17,7 @@ from kili_formats.format.coco import (
 from kili_formats.types import Job
 
 from .helpers import coco as helpers
+from .helpers.geometry import inside
 
 
 def test__get_coco_image_annotations():
@@ -244,17 +246,24 @@ def test__get_coco_image_annotation_area_with_negative_polygons():
         )
 
         assert coco_annotation["annotations"][0]["bbox"] == [0, 0, 960, 540]
-        assert coco_annotation["annotations"][0]["segmentation"] == [
-            [0.0, 0.0, 960.0, 0.0, 0.0, 540.0],
-            [192.0, 108.0, 768.0, 108.0, 192.0, 432.0],
-            [0.0, 0.0, 192.0, 0.0, 0.0, 108.0],
-        ]
+        # One polygon, each hole joined to the outline by a zero-width bridge: filled, the holes stay
+        # empty.
+        [segmentation] = coco_annotation["annotations"][0]["segmentation"]
+        polygon = list(zip(segmentation[::2], segmentation[1::2]))
+        assert len(polygon) == 3 + 2 * (3 + 2)
+        assert inside((100.0, 300.0), polygon)
+        assert inside((600.0, 100.0), polygon)
+        assert not inside((384.0, 216.0), polygon)
+        assert not inside((64.0, 36.0), polygon)
         # Here we have a positive triangle with 2 negative triangles inside, so the area is the
         # area of the positive triangle minus the area of the negative triangles.
         # Area of a triangle: base * height / 2
         assert coco_annotation["annotations"][0]["area"] == (960.0 * 540.0 / 2) - (
             576.0 * 324.0 / 2
         ) - (192.0 * 108.0 / 2)
+        # Each hole runs opposite to the outline: a reader that sums the polygon's signed area
+        # rather than filling it gets the same area
+        assert Polygon(polygon).area == pytest.approx(coco_annotation["annotations"][0]["area"])
 
 
 @pytest.mark.parametrize(
@@ -598,6 +607,34 @@ def test_get_coco_geometry_from_kili_bpoly():
     assert bbox_270_rotation[3] == round((0.4 - 0.1) * image_height)
 
     assert polygons == [[192.0, 108.0, 192.0, 432.0, 1536.0, 432.0, 1536.0, 108.0]]
+
+
+def _one_ring(*points):
+    return [{"normalizedVertices": [{"x": x, "y": y} for x, y in points]}]
+
+
+def test_get_coco_geometry_from_kili_bpoly_area_of_a_hole_bridged_into_the_outline():
+    # What a COCO import brings back from this export: the outline's first vertex, the hole and
+    # back, then the rest of the outline, all in one ring.
+    outline = [(0.1, 0.1), (0.9, 0.1), (0.9, 0.9), (0.1, 0.9)]
+    hole = [(0.4, 0.4), (0.4, 0.6), (0.6, 0.6), (0.6, 0.4)]
+    ring = _one_ring(outline[0], *hole, hole[0], outline[0], *outline[1:])
+
+    area, _, _ = _get_coco_geometry_from_kili_bpoly(ring, 1920, 1080, 0)
+
+    # The outline minus the hole
+    assert area == 1536 * 864 - 384 * 216
+
+
+def test_get_coco_geometry_from_kili_bpoly_area_of_a_polygon_going_twice_round_a_region():
+    # A 100 px square whose stroke goes on with a loop inside it, a quadrilateral of 2400 px²: the
+    # ring goes twice round the loop, and a fill leaves it empty.
+    square = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    loop = [(0.0, 0.0), (0.6, 0.2), (0.6, 0.6), (0.2, 0.6)]
+
+    area, _, _ = _get_coco_geometry_from_kili_bpoly(_one_ring(*square, *loop), 100, 100, 0)
+
+    assert area == 100 * 100 - 2400
 
 
 def test__get_kili_cat_id_to_coco_cat_id_mapping_with_split_jobs():
