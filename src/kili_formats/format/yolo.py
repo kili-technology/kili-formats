@@ -1,6 +1,6 @@
 from typing import Dict, List, Optional, Tuple
 
-from kili_formats.tool.base import Point, bridge_hole, reverse_rotation_vertices
+from kili_formats.tool.base import Point, bridge_holes, reverse_rotation_vertices
 from kili_formats.types import JobCategory, JobTool, YoloTask
 
 _YOLO_TASKS = (None, "detect", "obb", "segment")
@@ -90,9 +90,8 @@ def convert_from_kili_to_yolo_format(
         # own; the rings after the first one of a part are its holes.
         ring = outline
         if task == "segment":
-            for hole in bounding_poly[1:]:
-                if "normalizedVertices" in hole:
-                    ring = bridge_hole(ring, _unrotated_ring(hole, rotation_val))
+            holes = [hole for hole in bounding_poly[1:] if "normalizedVertices" in hole]
+            ring = bridge_holes(ring, [_unrotated_ring(hole, rotation_val) for hole in holes])
             if len(ring) < 3:
                 continue
         converted_annotations.append((category_idx.id, *[c for point in ring for c in point]))

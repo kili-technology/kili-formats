@@ -21,7 +21,7 @@ from .fakes.yolo import (
     yolo_segment,
     yolo_triangle,
 )
-from .helpers.geometry import inside
+from .helpers.geometry import bridges, crosses, inside
 
 job_category_a: JobCategory = JobCategory(category_name="OBJECT_A", id=0, job_id="JOB_0")
 job_category_b: JobCategory = JobCategory(category_name="OBJECT_B", id=1, job_id="JOB_0")
@@ -163,6 +163,56 @@ def test_convert_from_kili_to_yolo_format_for_segment_keeps_every_hole_empty():
     assert inside((0.85, 0.15), polygon)
     assert not inside((0.3, 0.3), polygon)
     assert not inside((0.6, 0.6), polygon)
+
+
+def test_convert_from_kili_to_yolo_format_for_segment_keeps_a_bridge_out_of_its_hole():
+    # The outline's vertex closest to the hole, (0.9, 0.5), is on the hole's right: a bridge to it
+    # would run across the hole, where a rasterizer that also paints edges draws it.
+    outline = [(0.1, 0.1), (0.9, 0.1), (0.9, 0.5), (0.9, 0.9), (0.1, 0.9)]
+    hole = [(0.6, 0.45), (0.8, 0.45), (0.8, 0.55), (0.6, 0.55)]
+    label = yolo_label(yolo_annotation("semantic", outline, hole))
+
+    [line] = convert_from_kili_to_yolo_format("JOB_0", label, category_ids, task="segment")
+
+    there, back = bridges(_points(line), [outline, hole])
+    assert not crosses(there, hole)
+    assert not crosses(back, hole)
+
+
+def test_convert_from_kili_to_yolo_format_for_segment_keeps_a_bridge_out_of_the_other_holes():
+    # The right hole comes first: bridged before the left one is part of the ring, it would reach
+    # the outline's vertex (0.1, 0.5) across the left hole.
+    outline = [(0.1, 0.1), (0.9, 0.1), (0.9, 0.9), (0.1, 0.9), (0.1, 0.5)]
+    left_hole = [(0.25, 0.4), (0.4, 0.4), (0.4, 0.6), (0.25, 0.6)]
+    right_hole = [(0.6, 0.45), (0.8, 0.45), (0.8, 0.55), (0.6, 0.55)]
+    label = yolo_label(yolo_annotation("semantic", outline, right_hole, left_hole))
+
+    [line] = convert_from_kili_to_yolo_format("JOB_0", label, category_ids, task="segment")
+
+    found = bridges(_points(line), [outline, left_hole, right_hole])
+    assert len(found) == 4
+    holes = (left_hole, right_hole)
+    assert not [bridge for bridge in found for hole in holes if crosses(bridge, hole)]
+
+
+def test_convert_from_kili_to_yolo_format_for_segment_bridges_a_hole_reaching_left_of_the_outline():
+    # Malformed: no vertex of the outline is left of the hole's leftmost one, (0.2, 0.5).
+    outline = [(0.4, 0.1), (0.9, 0.1), (0.9, 0.9), (0.4, 0.9)]
+    hole = [(0.2, 0.5), (0.6, 0.4), (0.6, 0.6)]
+    label = yolo_label(yolo_annotation("semantic", outline, hole))
+
+    [line] = convert_from_kili_to_yolo_format("JOB_0", label, category_ids, task="segment")
+
+    assert len(_points(line)) == 4 + 3 + 2
+
+
+def test_convert_from_kili_to_yolo_format_for_segment_leaves_out_a_hole_of_fewer_than_3_points():
+    outline = [(0.1, 0.1), (0.9, 0.1), (0.9, 0.9), (0.1, 0.9)]
+    label = yolo_label(yolo_annotation("semantic", outline, [], [(0.2, 0.2), (0.3, 0.3)]))
+
+    [line] = convert_from_kili_to_yolo_format("JOB_0", label, category_ids, task="segment")
+
+    assert _points(line) == outline
 
 
 def test_convert_from_kili_to_yolo_format_for_segment_writes_a_line_per_mask_part():
