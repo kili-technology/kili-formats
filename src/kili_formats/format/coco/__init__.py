@@ -1,4 +1,6 @@
 import time
+import warnings
+from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Collection, Dict, List, Optional, Tuple
@@ -54,6 +56,9 @@ def convert_from_kili_to_coco_format(
     We iterate on the assets and create a coco format for each asset.
 
     Note: the jobs should only contains elligible jobs.
+
+    An annotation whose class its job no longer has (deleted from the ontology, or renamed since it
+    was made) is left out, and a `UserWarning` counts them by job and class.
     """
     if not coco_installed:
         raise ImportError("Install with `pip install kili-formats[coco]` to use this feature.")
@@ -77,6 +82,8 @@ def convert_from_kili_to_coco_format(
     cat_kili_id_to_coco_id, labels_json["categories"] = _get_coco_categories_with_mapping(
         jobs, merged
     )
+    # The annotations left out as their job no longer has their class: job, class, count
+    left_out: Dict[str, Counter[str]] = defaultdict(Counter)
 
     if merged:
         labels_json["images"], labels_json["annotations"] = _get_coco_images_and_annotations(
@@ -86,6 +93,7 @@ def convert_from_kili_to_coco_format(
             project_input_type,
             annotation_modifier,
             is_single_job=False,
+            left_out=left_out,
         )
 
     else:  # split case
@@ -97,9 +105,27 @@ def convert_from_kili_to_coco_format(
                 project_input_type,
                 annotation_modifier,
                 is_single_job=True,
+                left_out=left_out,
             )
 
+    if any(left_out.values()):
+        _warn_left_out(left_out)
     return labels_json
+
+
+def _warn_left_out(left_out: Dict[str, Counter[str]]) -> None:
+    classes = ", ".join(
+        f"{job_name}/{category or '(no class)'} ({count})"
+        for job_name, counts in sorted(left_out.items())
+        for category, count in sorted(counts.items())
+    )
+    total = sum(sum(counts.values()) for counts in left_out.values())
+    warnings.warn(
+        f"{total} annotation(s) left out of the COCO export, as their job no longer has their"
+        f" class: {classes}. A class deleted from the ontology, or renamed since they were made"
+        " (a rename gives the class a new key): add the class back under that key to export them.",
+        stacklevel=3,
+    )
 
 
 def _get_coco_categories_with_mapping(
@@ -150,15 +176,16 @@ def _get_coco_images_and_annotations(
     project_input_type: str,
     annotation_modifier: Optional[CocoAnnotationModifier],
     is_single_job: bool,
+    left_out: Dict[str, Counter[str]],
 ) -> Tuple[List[CocoImage], List[CocoAnnotation]]:
     if project_input_type == "IMAGE":
         return _get_images_and_annotation_for_images(
-            jobs, assets, cat_kili_id_to_coco_id, annotation_modifier, is_single_job
+            jobs, assets, cat_kili_id_to_coco_id, annotation_modifier, is_single_job, left_out
         )
 
     if project_input_type == "VIDEO":
         return _get_images_and_annotation_for_videos(
-            jobs, assets, cat_kili_id_to_coco_id, annotation_modifier, is_single_job
+            jobs, assets, cat_kili_id_to_coco_id, annotation_modifier, is_single_job, left_out
         )
 
     raise NotImplementedError(f"No conversion to COCO possible for input type {project_input_type}")
@@ -170,6 +197,7 @@ def _get_images_and_annotation_for_images(
     cat_kili_id_to_coco_id: Dict[str, Dict[str, int]],
     annotation_modifier: Optional[CocoAnnotationModifier],
     is_single_job: bool,
+    left_out: Dict[str, Counter[str]],
 ) -> Tuple[List[CocoImage], List[CocoAnnotation]]:
     coco_images = []
     coco_annotations = []
@@ -209,6 +237,7 @@ def _get_images_and_annotation_for_images(
                     coco_image,
                     annotation_modifier=annotation_modifier,
                     rotation=rotation_val,
+                    left_out=left_out[job_name],
                 )
             coco_annotations.extend(coco_img_annotations)
         else:
@@ -225,6 +254,7 @@ def _get_images_and_annotation_for_images(
                     coco_image,
                     annotation_modifier=annotation_modifier,
                     rotation=rotation_val,
+                    left_out=left_out[job_name],
                 )
                 coco_annotations.extend(coco_img_annotations)
     return coco_images, coco_annotations
@@ -236,6 +266,7 @@ def _get_images_and_annotation_for_videos(
     cat_kili_id_to_coco_id: Dict[str, Dict[str, int]],
     annotation_modifier: Optional[CocoAnnotationModifier],
     is_single_job: bool,
+    left_out: Dict[str, Counter[str]],
 ) -> Tuple[List[CocoImage], List[CocoAnnotation]]:
     coco_images = []
     coco_annotations = []
@@ -308,6 +339,7 @@ def _get_images_and_annotation_for_videos(
                     annotation_offset,
                     coco_image,
                     annotation_modifier,
+                    left_out=left_out[job_name],
                 )
                 coco_annotations.extend(coco_img_annotations)
 
@@ -321,14 +353,15 @@ def _get_coco_image_annotations(
     annotation_offset: int,
     coco_image: CocoImage,
     annotation_modifier: Optional[CocoAnnotationModifier],
+    left_out: Counter[str],
     rotation: int = 0,
 ) -> Tuple[List[CocoAnnotation], int]:
     """The COCO annotations of a job's annotations on an image, and the last annotation id taken.
 
     `job_categories` are the categories the job has now, by id: an annotation of any other one (a
     class removed from the ontology since it was labeled) is left out, as the annotations of a
-    removed job are, instead of failing the whole export. Every annotation takes an id, the ones
-    left out included.
+    removed job are, instead of failing the whole export, and counted by class in `left_out`.
+    Every annotation takes an id, the ones left out included.
     """
     coco_annotations = []
 
@@ -343,6 +376,7 @@ def _get_coco_image_annotations(
             continue
         category = (annotation.get("categories") or [{}])[0].get("name")
         if category not in job_categories:
+            left_out[category or ""] += 1
             continue
         area, bbox, polygons = _get_coco_geometry_from_kili_bpoly(
             bounding_poly, coco_image["width"], coco_image["height"], rotation
