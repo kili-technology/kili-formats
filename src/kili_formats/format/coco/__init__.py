@@ -1,7 +1,7 @@
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Collection, Dict, List, Optional, Tuple
 
 from kili_formats.media.image import get_frame_dimensions, get_image_dimensions
 from kili_formats.media.video import cut_video, get_video_dimensions
@@ -203,6 +203,7 @@ def _get_images_and_annotation_for_images(
             else:
                 coco_img_annotations, annotation_offset = _get_coco_image_annotations(
                     asset["latestLabel"]["jsonResponse"][job_name]["annotations"],
+                    jobs[job_name]["content"]["categories"],
                     cat_kili_id_to_coco_id[job_name],
                     annotation_offset,
                     coco_image,
@@ -218,6 +219,7 @@ def _get_images_and_annotation_for_images(
 
                 coco_img_annotations, annotation_offset = _get_coco_image_annotations(
                     asset["latestLabel"]["jsonResponse"][job_name]["annotations"],
+                    jobs[job_name]["content"]["categories"],
                     cat_kili_id_to_coco_id[job_name],
                     annotation_offset,
                     coco_image,
@@ -301,6 +303,7 @@ def _get_images_and_annotation_for_videos(
                     continue
                 coco_img_annotations, annotation_offset = _get_coco_image_annotations(
                     json_response[job_name]["annotations"],
+                    jobs[job_name]["content"]["categories"],
                     cat_kili_id_to_coco_id[job_name],
                     annotation_offset,
                     coco_image,
@@ -313,12 +316,20 @@ def _get_images_and_annotation_for_videos(
 
 def _get_coco_image_annotations(
     annotations_: List[Dict],
+    job_categories: Collection[str],
     cat_kili_id_to_coco_id: Dict[str, int],
     annotation_offset: int,
     coco_image: CocoImage,
     annotation_modifier: Optional[CocoAnnotationModifier],
     rotation: int = 0,
 ) -> Tuple[List[CocoAnnotation], int]:
+    """The COCO annotations of a job's annotations on an image, and the last annotation id taken.
+
+    `job_categories` are the categories the job has now, by id: an annotation of any other one (a
+    class removed from the ontology since it was labeled) is left out, as the annotations of a
+    removed job are, instead of failing the whole export. Every annotation takes an id, the ones
+    left out included.
+    """
     coco_annotations = []
 
     annotation_j = annotation_offset
@@ -330,6 +341,9 @@ def _get_coco_image_annotations(
         bounding_poly = (annotation or {}).get("boundingPoly") or [{}]
         if "normalizedVertices" not in bounding_poly[0]:
             continue
+        category = (annotation.get("categories") or [{}])[0].get("name")
+        if category not in job_categories:
+            continue
         area, bbox, polygons = _get_coco_geometry_from_kili_bpoly(
             bounding_poly, coco_image["width"], coco_image["height"], rotation
         )
@@ -340,11 +354,10 @@ def _get_coco_image_annotations(
             print("An annotation with zero dimensions has been ignored.")
             continue
 
-        categories = annotation["categories"]
         coco_annotation = CocoAnnotation(
             id=annotation_j,
             image_id=coco_image["id"],
-            category_id=cat_kili_id_to_coco_id[categories[0]["name"]],
+            category_id=cat_kili_id_to_coco_id[category],
             bbox=bbox,
             # Objects have only one connected part.
             # But a type of object can appear several times on the same image.
