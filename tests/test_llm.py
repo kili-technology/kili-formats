@@ -150,14 +150,14 @@ def test_convert_from_kili_to_llm_static_format_skips_a_job_at_an_unknown_level(
     }
 
 
-def _sub_job_jobs(why_children=("WHY",), why_categories=("SHORT",)):
+def _sub_job_jobs():
     """A response rating whose "No" opens a "Why?" sub-job."""
     return {
         "JOB": {
             "mlTask": "CLASSIFICATION",
             "level": "completion",
             "content": {
-                "categories": {"NO": {"children": list(why_children), "name": "No"}},
+                "categories": {"NO": {"children": ["WHY"], "name": "No"}},
                 "input": "radio",
             },
         },
@@ -165,7 +165,7 @@ def _sub_job_jobs(why_children=("WHY",), why_categories=("SHORT",)):
             "mlTask": "CLASSIFICATION",
             "isChild": True,
             "content": {
-                "categories": {c: {"children": [], "name": c} for c in why_categories},
+                "categories": {"SHORT": {"children": [], "name": "Short"}},
                 "input": "radio",
             },
         },
@@ -190,39 +190,120 @@ SUB_JOB_ANSWERS = [
 ]
 
 
-@pytest.mark.parametrize(
-    ("jobs", "expected"),
-    [
-        (_sub_job_jobs(), {"categories": ["NO"], "children": {"WHY": {"categories": ["SHORT"]}}}),
-        # the sub-job removed from the category
-        (_sub_job_jobs(why_children=()), {"categories": ["NO"]}),
-        # the sub-job removed from the interface
-        ({"JOB": _sub_job_jobs(why_children=())["JOB"]}, {"categories": ["NO"]}),
-        # the sub-job's category picked removed
-        (_sub_job_jobs(why_categories=("LONG",)), {"categories": ["NO"]}),
-    ],
-)
-def test_convert_from_kili_to_llm_static_format_exports_the_sub_jobs_the_interface_still_opens(
-    jobs, expected
-):
-    """A sub-job's answer is exported while its parent's category opens it, with a pick it still has."""
+def test_convert_from_kili_to_llm_static_format_exports_a_round_sub_job_under_its_parent_only():
+    """A sub-job answered on a prompt is no round job of its own, though it holds no level."""
+
+    jobs = _sub_job_jobs()
+    jobs["JOB"]["level"] = "round"
+    on_prompt = [{**answer, "chatItemId": "prompt"} for answer in SUB_JOB_ANSWERS]
+
+    formatted_label = convert_from_kili_to_llm_static_or_dynamic_format(
+        on_prompt, STALE_CHAT_ITEMS, jobs
+    )
+
+    assert formatted_label["round"] == {
+        "JOB": {0: {"categories": ["NO"], "children": {"WHY": {"categories": ["SHORT"]}}}}
+    }
+
+
+def test_convert_from_kili_to_llm_static_format_leaves_out_a_sub_job_removed_from_the_interface():
+    """A removed sub-job is no longer exported, as a removed root job is not."""
+
+    jobs = _sub_job_jobs()
+    del jobs["WHY"]
 
     formatted_label = convert_from_kili_to_llm_static_or_dynamic_format(
         SUB_JOB_ANSWERS, STALE_CHAT_ITEMS, jobs
     )
 
-    assert formatted_label["completion"] == {"JOB": {"reply-a": expected}}
+    assert formatted_label["completion"] == {"JOB": {"reply-a": {"categories": ["NO"]}}}
 
 
-def test_convert_from_kili_to_llm_static_format_leaves_out_a_pick_the_job_no_longer_has():
-    """A category removed from the job is no longer its answer, as in the labeling interface."""
+def test_convert_from_kili_to_llm_static_format_keeps_picks_renamed_or_removed_since():
+    """What a label recorded is exported whole: renaming an option or removing a category loses no answer."""
 
-    jobs = {
-        "JOB": {**_job_at("completion")["JOB"], "content": {"categories": {}, "input": "radio"}}
+    jobs = _sub_job_jobs()
+    jobs["JOB"]["content"]["categories"] = {"REJECTED": {"children": ["WHY"], "name": "Rejected"}}
+    jobs["WHY"]["content"]["categories"] = {}
+    jobs["COMPARISON_JOB"] = {
+        "mlTask": "COMPARISON",
+        "content": {"input": "radio", "options": {"O": {"children": [], "name": "Much better"}}},
+    }
+    choice = {"code": "Better", "firstId": "reply-a", "secondId": "reply-b"}
+    comparison = {
+        "id": "choice",
+        "job": "COMPARISON_JOB",
+        "path": [],
+        "chatItemId": "prompt",
+        "annotationValue": {"choice": choice},
     }
 
     formatted_label = convert_from_kili_to_llm_static_or_dynamic_format(
-        [_answer_at("completion")], STALE_CHAT_ITEMS, jobs
+        [*SUB_JOB_ANSWERS, comparison], STALE_CHAT_ITEMS, jobs
     )
 
-    assert formatted_label == {"completion": {}, "conversation": {}, "round": {}}
+    assert formatted_label == {
+        "completion": {
+            "JOB": {
+                "reply-a": {"categories": ["NO"], "children": {"WHY": {"categories": ["SHORT"]}}}
+            }
+        },
+        "conversation": {},
+        "round": {"COMPARISON_JOB": {0: choice}},
+    }
+
+
+def test_convert_from_kili_to_llm_static_format_reads_a_null_level_as_none():
+    """A job whose level is null exports as one written without a level: per round."""
+
+    formatted_label = convert_from_kili_to_llm_static_or_dynamic_format(
+        [_answer_at("round")], STALE_CHAT_ITEMS, _job_at(None)
+    )
+
+    assert formatted_label["round"] == {"JOB": {0: {"categories": ["YES"]}}}
+
+
+def test_convert_from_kili_to_llm_static_format_leaves_out_a_sub_job_its_parent_no_longer_picks():
+    """A sub-job answered under a category its parent no longer picks is not shown, nor exported."""
+
+    jobs = _sub_job_jobs()
+    jobs["JOB"]["content"]["categories"]["YES"] = {"children": ["WHY"], "name": "Yes"}
+    rating = {**SUB_JOB_ANSWERS[0], "annotationValue": {"categories": ["YES"]}}
+
+    formatted_label = convert_from_kili_to_llm_static_or_dynamic_format(
+        [rating, SUB_JOB_ANSWERS[1]], STALE_CHAT_ITEMS, jobs
+    )
+
+    assert formatted_label["completion"] == {"JOB": {"reply-a": {"categories": ["YES"]}}}
+
+
+@pytest.mark.parametrize("level", ["completion", "conversation", "round", None])
+def test_convert_from_kili_to_llm_static_format_exports_a_comparison_per_round_whatever_its_level(
+    level,
+):
+    """A comparison is answered on a round's prompt, whatever level it holds."""
+
+    comparison = {
+        "mlTask": "COMPARISON",
+        "content": {"input": "radio", "options": {"BETTER": {"children": [], "name": "Is better"}}},
+    }
+    if level:
+        comparison["level"] = level
+    choice = {"code": "Is better", "firstId": "reply-a", "secondId": "reply-b"}
+    answer = {
+        "id": "choice",
+        "job": "COMPARISON_JOB",
+        "path": [],
+        "chatItemId": "prompt",
+        "annotationValue": {"choice": choice},
+    }
+
+    formatted_label = convert_from_kili_to_llm_static_or_dynamic_format(
+        [answer], STALE_CHAT_ITEMS, {"COMPARISON_JOB": comparison}
+    )
+
+    assert formatted_label == {
+        "completion": {},
+        "conversation": {},
+        "round": {"COMPARISON_JOB": {0: choice}},
+    }
