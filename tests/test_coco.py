@@ -882,6 +882,93 @@ def test_coco_leaves_out_an_annotation_with_no_bounding_polygon():
     assert len(labels_json["annotations"]) == 1
 
 
+@pytest.mark.parametrize("merged", [True, False])
+def test_coco_leaves_out_an_annotation_of_a_category_its_job_no_longer_has(merged):
+    """OBJECT_B was removed from the job after labeling, and one box lost its category: both are
+    left out, the asset's other box and an asset holding only left-out boxes are still exported,
+    and the kept box's id counts the ones left out before it, as every annotation left out."""
+    removed = _box("OBJECT_B", ((0.5, 0.5), (0.5, 0.7), (0.7, 0.7), (0.7, 0.5)))
+    no_category = {**_box(), "categories": []}
+    with TemporaryDirectory() as folder, pytest.warns(UserWarning) as warned:
+        path = Path(folder) / "image.jpg"
+        Image.new("RGB", (100, 100)).save(path)
+        labels_json = convert_from_kili_to_coco_format(
+            jobs={"JOB_0": Job(**VIDEO_JOBS["JOB_0"])},
+            assets=[
+                {
+                    "externalId": external_id,
+                    "content": str(path),
+                    "latestLabel": {"jsonResponse": {"JOB_0": {"annotations": annotations}}},
+                }
+                for external_id, annotations in [
+                    ("box-and-removed", [removed, no_category, _box()]),
+                    ("removed-only", [removed]),
+                ]
+            ],
+            title="test",
+            project_input_type="IMAGE",
+            annotation_modifier=None,
+            merged=merged,
+        )
+
+    assert [image["id"] for image in labels_json["images"]] == [0, 1]
+    assert [category["name"] for category in labels_json["categories"]] == [
+        "JOB_0/OBJECT_A" if merged else "OBJECT_A"
+    ]
+    assert [
+        (annotation["id"], annotation["image_id"], annotation["category_id"], annotation["bbox"])
+        for annotation in labels_json["annotations"]
+    ] == [(3, 0, 0, [10, 10, 20, 20])]
+    assert [str(warning.message).split(". ")[0] for warning in warned] == [
+        "3 annotation(s) left out of the COCO export, as their job no longer has their class:"
+        " JOB_0/(no class) (1), JOB_0/OBJECT_B (2)"
+    ]
+
+
+def test_coco_video_leaves_out_an_annotation_of_a_category_its_job_no_longer_has():
+    with TemporaryDirectory() as folder, pytest.warns(UserWarning, match=r"JOB_0/OBJECT_B \(1\)"):
+        video = _video(Path(folder), "video", 2, labelled=[0, 1])
+        video["latestLabel"]["jsonResponse"]["1"]["JOB_0"]["annotations"].insert(
+            0, _box("OBJECT_B")
+        )
+        labels_json = convert_from_kili_to_coco_format(
+            jobs={"JOB_0": Job(**VIDEO_JOBS["JOB_0"])},
+            assets=[video],
+            title="test",
+            project_input_type="VIDEO",
+            annotation_modifier=None,
+            merged=True,
+        )
+
+    assert len(labels_json["images"]) == 2
+    assert [
+        (annotation["id"], annotation["image_id"]) for annotation in labels_json["annotations"]
+    ] == [(1, 1), (3, 2)]
+
+
+def test_coco_does_not_warn_when_every_class_is_in_its_job(recwarn):
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / "image.jpg"
+        Image.new("RGB", (100, 100)).save(path)
+        labels_json = convert_from_kili_to_coco_format(
+            jobs={"JOB_0": Job(**VIDEO_JOBS["JOB_0"])},
+            assets=[
+                {
+                    "externalId": "image",
+                    "content": str(path),
+                    "latestLabel": {"jsonResponse": {"JOB_0": {"annotations": [_box()]}}},
+                }
+            ],
+            title="test",
+            project_input_type="IMAGE",
+            annotation_modifier=None,
+            merged=True,
+        )
+
+    assert len(labels_json["annotations"]) == 1
+    assert not [warning for warning in recwarn if warning.category is UserWarning]
+
+
 def test_coco_video_skips_asset_level_and_names_frames_as_saved(tmp_path):
     frames = []
     for index in range(3):
