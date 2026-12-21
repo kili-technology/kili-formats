@@ -97,8 +97,11 @@ def _answer_at(level):
     }
 
 
+YES = {"categories": {"YES": {"children": [], "name": "Yes"}}, "input": "radio"}
+
+
 def _job_at(level):
-    return {"JOB": {"mlTask": "CLASSIFICATION", "level": level, "content": {"input": "radio"}}}
+    return {"JOB": {"mlTask": "CLASSIFICATION", "level": level, "content": YES}}
 
 
 @pytest.mark.parametrize(
@@ -130,7 +133,10 @@ def test_convert_from_kili_to_llm_static_format_keeps_the_answer_at_the_job_new_
 def test_convert_from_kili_to_llm_static_format_skips_a_job_at_an_unknown_level():
     """A level the labeling interface does not know shows the job nowhere: the rest still exports."""
 
-    jobs = {**_job_at("foo"), "OTHER": {"mlTask": "CLASSIFICATION", "level": "round"}}
+    jobs = {
+        **_job_at("foo"),
+        "OTHER": {"mlTask": "CLASSIFICATION", "level": "round", "content": YES},
+    }
     other = {**_answer_at("round"), "id": "other", "job": "OTHER"}
 
     formatted_label = convert_from_kili_to_llm_static_or_dynamic_format(
@@ -142,3 +148,81 @@ def test_convert_from_kili_to_llm_static_format_skips_a_job_at_an_unknown_level(
         "conversation": {},
         "round": {"OTHER": {0: {"categories": ["YES"]}}},
     }
+
+
+def _sub_job_jobs(why_children=("WHY",), why_categories=("SHORT",)):
+    """A response rating whose "No" opens a "Why?" sub-job."""
+    return {
+        "JOB": {
+            "mlTask": "CLASSIFICATION",
+            "level": "completion",
+            "content": {
+                "categories": {"NO": {"children": list(why_children), "name": "No"}},
+                "input": "radio",
+            },
+        },
+        "WHY": {
+            "mlTask": "CLASSIFICATION",
+            "isChild": True,
+            "content": {
+                "categories": {c: {"children": [], "name": c} for c in why_categories},
+                "input": "radio",
+            },
+        },
+    }
+
+
+SUB_JOB_ANSWERS = [
+    {
+        "id": "rating",
+        "job": "JOB",
+        "path": [],
+        "chatItemId": "reply-a",
+        "annotationValue": {"categories": ["NO"]},
+    },
+    {
+        "id": "why",
+        "job": "WHY",
+        "path": [["rating", "NO"]],
+        "chatItemId": "reply-a",
+        "annotationValue": {"categories": ["SHORT"]},
+    },
+]
+
+
+@pytest.mark.parametrize(
+    ("jobs", "expected"),
+    [
+        (_sub_job_jobs(), {"categories": ["NO"], "children": {"WHY": {"categories": ["SHORT"]}}}),
+        # the sub-job removed from the category
+        (_sub_job_jobs(why_children=()), {"categories": ["NO"]}),
+        # the sub-job removed from the interface
+        ({"JOB": _sub_job_jobs(why_children=())["JOB"]}, {"categories": ["NO"]}),
+        # the sub-job's category picked removed
+        (_sub_job_jobs(why_categories=("LONG",)), {"categories": ["NO"]}),
+    ],
+)
+def test_convert_from_kili_to_llm_static_format_exports_the_sub_jobs_the_interface_still_opens(
+    jobs, expected
+):
+    """A sub-job's answer is exported while its parent's category opens it, with a pick it still has."""
+
+    formatted_label = convert_from_kili_to_llm_static_or_dynamic_format(
+        SUB_JOB_ANSWERS, STALE_CHAT_ITEMS, jobs
+    )
+
+    assert formatted_label["completion"] == {"JOB": {"reply-a": expected}}
+
+
+def test_convert_from_kili_to_llm_static_format_leaves_out_a_pick_the_job_no_longer_has():
+    """A category removed from the job is no longer its answer, as in the labeling interface."""
+
+    jobs = {
+        "JOB": {**_job_at("completion")["JOB"], "content": {"categories": {}, "input": "radio"}}
+    }
+
+    formatted_label = convert_from_kili_to_llm_static_or_dynamic_format(
+        [_answer_at("completion")], STALE_CHAT_ITEMS, jobs
+    )
+
+    assert formatted_label == {"completion": {}, "conversation": {}, "round": {}}

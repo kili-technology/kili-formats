@@ -14,9 +14,10 @@ def convert_from_kili_to_llm_static_or_dynamic_format(
     formatted_label = {JobLevel.COMPLETION: {}, JobLevel.CONVERSATION: {}, JobLevel.ROUND: {}}
     # A sub-job's answer has a path: it sits under its parent's answer, never as a job of its own.
     root_annotations = [
-        _with_sub_jobs(annotation, annotations)
+        _with_sub_jobs(annotation, annotations, jobs)
         for annotation in annotations
         if not annotation.get("path")
+        and _is_pick_in_job(annotation, jobs.get(annotation.get("job")))
     ]
 
     roles = {chat_item["id"]: chat_item["role"] for chat_item in chat_items}
@@ -59,15 +60,44 @@ def _is_at_level(annotation: Dict, level: str, roles: Dict[str, str]) -> bool:
     return role is not None and role not in (ChatItemRole.USER, ChatItemRole.SYSTEM)
 
 
-def _with_sub_jobs(annotation: Dict, annotations: List[Dict]) -> Dict:
+def _is_pick_in_job(annotation: Dict, job: Optional[Dict]) -> bool:
+    """Whether the job still has what the annotation picked: a category, or a comparison's option by
+    name, as the labeling interface shows it. An answer without a pick is kept."""
+    if job is None:
+        return False
+    value = annotation.get("annotationValue") or {}
+    content = job.get("content") or {}
+    if "categories" in value:
+        return any(
+            category in (content.get("categories") or {}) for category in value["categories"]
+        )
+    if value.get("choice"):
+        names = [option.get("name") for option in (content.get("options") or {}).values()]
+        return value["choice"].get("code") in names
+    return True
+
+
+def _with_sub_jobs(annotation: Dict, annotations: List[Dict], jobs: Dict) -> Dict:
     """The annotation, the answers to its sub-jobs nested in its value under `children`, by job.
 
-    A sub-job's answer names its parent's id in the last entry of its path.
+    A sub-job's answer names its parent's id and category in the last entry of its path. Only the
+    sub-jobs the interface still opens from that category are kept, with a pick they still have.
     """
+    categories = (jobs.get(annotation.get("job")) or {}).get("content", {}).get("categories") or {}
+
+    def is_shown(child: Dict) -> bool:
+        entry = child["path"][-1]
+        category = entry[1] if len(entry) > 1 else None
+        return (
+            entry[0] == annotation.get("id")
+            and child.get("job") in (categories.get(category) or {}).get("children", [])
+            and _is_pick_in_job(child, jobs.get(child.get("job")))
+        )
+
     children = {
-        child["job"]: _with_sub_jobs(child, annotations)["annotationValue"]
+        child["job"]: _with_sub_jobs(child, annotations, jobs)["annotationValue"]
         for child in annotations
-        if child.get("path") and child["path"][-1][0] == annotation.get("id")
+        if child.get("path") and is_shown(child)
     }
     if not children:
         return annotation
