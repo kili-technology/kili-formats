@@ -326,11 +326,33 @@ def test_convert_from_kili_to_llm_static_format_exports_a_shared_sub_job_under_e
     }
 
 
-@pytest.mark.parametrize("picked", [["FACT", "TONE"], ["TONE"]])
+@pytest.mark.parametrize("opening", ["FACT", "TONE"])
+def test_convert_from_kili_to_llm_static_format_says_which_pick_a_shared_sub_job_is_answered_under(
+    opening,
+):
+    """Two picked answers open the sub-job, answered under one of them only."""
+
+    answers = [
+        _picks("issues", "JOB", ["FACT", "TONE"]),
+        _picks("why", "WHY", ["SHORT"], [("issues", opening)]),
+    ]
+
+    formatted_label = convert_from_kili_to_llm_static_or_dynamic_format(
+        answers, STALE_CHAT_ITEMS, _multiple_choice_jobs()
+    )
+
+    assert formatted_label["completion"]["JOB"]["reply-a"] == {
+        "categories": ["FACT", "TONE"],
+        "children": {"WHY": {"categories": ["SHORT"]}},
+        "childrenByCategory": {opening: {"WHY": {"categories": ["SHORT"]}}},
+    }
+
+
+@pytest.mark.parametrize("picked", [["FACT", "LATE"], ["TONE"]])
 def test_convert_from_kili_to_llm_static_format_keeps_only_children_while_no_sub_job_is_shared(
     picked,
 ):
-    """Sub-jobs answered under one picked answer each export as they always did."""
+    """Sub-jobs that one picked answer opens export as they always did."""
 
     answers = [
         _picks("issues", "JOB", picked),
@@ -342,9 +364,11 @@ def test_convert_from_kili_to_llm_static_format_keeps_only_children_while_no_sub
         answers, STALE_CHAT_ITEMS, _multiple_choice_jobs()
     )
 
-    children = {"WHERE": {"categories": ["TOP"]}, "WHY": {"categories": ["RUDE"]}}
-    if "FACT" not in picked:
-        del children["WHERE"]
+    children = (
+        {"WHERE": {"categories": ["TOP"]}}
+        if "FACT" in picked
+        else {"WHY": {"categories": ["RUDE"]}}
+    )
     assert formatted_label["completion"]["JOB"]["reply-a"] == {
         "categories": picked,
         "children": children,
