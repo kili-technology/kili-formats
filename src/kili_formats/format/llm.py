@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Optional, Union, cast
 
@@ -69,23 +70,42 @@ def _with_sub_jobs(annotation: Dict, annotations: List[Dict], jobs: Dict) -> Dic
 
     A sub-job's answer names its parent's id and category in the last entry of its path. It is kept while
     the interface has its job and the parent picks that category.
+
+    `children` holds one answer per sub-job. When several picked categories open the same one,
+    `childrenByCategory` also gives the answers under each: `children` alone would not say which.
     """
     picked = (annotation.get("annotationValue") or {}).get("categories") or []
+    categories = (jobs.get(annotation.get("job")) or {}).get("content", {}).get("categories") or {}
+    opened = Counter(
+        job for pick in picked for job in (categories.get(pick) or {}).get("children") or []
+    )
 
     def is_under_pick(child: Dict) -> bool:
         entry = child["path"][-1]
         return entry[0] == annotation.get("id") and entry[-1] in picked
 
-    children = {
-        child["job"]: _with_sub_jobs(child, annotations, jobs)["annotationValue"]
+    answers = [
+        (child["path"][-1][-1], child["job"], _with_sub_jobs(child, annotations, jobs))
         for child in annotations
         if child.get("path") and child.get("job") in jobs and is_under_pick(child)
-    }
-    if not children:
+    ]
+    if not answers:
         return annotation
+    children = {job: child["annotationValue"] for _, job, child in answers}
+    nested: Dict[str, Dict] = {"children": children}
+    if len(answers) > len(children) or any(opened[job] > 1 for job in children):
+        nested["childrenByCategory"] = {
+            category: {
+                job: child["annotationValue"]
+                for opening, job, child in answers
+                if opening == category
+            }
+            for category in picked
+            if any(opening == category for opening, _, _ in answers)
+        }
     return {
         **annotation,
-        "annotationValue": {**annotation["annotationValue"], "children": children},
+        "annotationValue": {**annotation["annotationValue"], **nested},
     }
 
 
