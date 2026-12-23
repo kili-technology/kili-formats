@@ -69,6 +69,9 @@ def _with_sub_jobs(annotation: Dict, annotations: List[Dict], jobs: Dict) -> Dic
 
     A sub-job's answer names its parent's id and category in the last entry of its path. It is kept while
     the interface has its job and the parent picks that category.
+
+    `children` holds one answer per sub-job. When several picked categories open the same one and it is
+    answered under more than one of them, `childrenByCategory` also gives the answers under each.
     """
     picked = (annotation.get("annotationValue") or {}).get("categories") or []
 
@@ -76,16 +79,28 @@ def _with_sub_jobs(annotation: Dict, annotations: List[Dict], jobs: Dict) -> Dic
         entry = child["path"][-1]
         return entry[0] == annotation.get("id") and entry[-1] in picked
 
-    children = {
-        child["job"]: _with_sub_jobs(child, annotations, jobs)["annotationValue"]
+    answers = [
+        (child["path"][-1][-1], child["job"], _with_sub_jobs(child, annotations, jobs))
         for child in annotations
         if child.get("path") and child.get("job") in jobs and is_under_pick(child)
-    }
-    if not children:
+    ]
+    if not answers:
         return annotation
+    children = {job: child["annotationValue"] for _, job, child in answers}
+    nested: Dict[str, Dict] = {"children": children}
+    if len(answers) > len(children):
+        nested["childrenByCategory"] = {
+            category: {
+                job: child["annotationValue"]
+                for opening, job, child in answers
+                if opening == category
+            }
+            for category in picked
+            if any(opening == category for opening, _, _ in answers)
+        }
     return {
         **annotation,
-        "annotationValue": {**annotation["annotationValue"], "children": children},
+        "annotationValue": {**annotation["annotationValue"], **nested},
     }
 
 
