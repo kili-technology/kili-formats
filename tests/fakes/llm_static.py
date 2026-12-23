@@ -152,3 +152,94 @@ llm_static_expected_result = {
         },
     },
 }
+
+# An agent's step rated with an error level whose category opens a detail, itself opening a note,
+# and a conversation verdict whose "No" opens a reason
+llm_static_sub_job_jobs = {
+    "ERROR": {
+        "content": {
+            "categories": {"LEVEL_2": {"children": ["DETAIL"], "name": "Level 2"}},
+            "input": "radio",
+        },
+        "level": JobLevel.COMPLETION,
+        "mlTask": "CLASSIFICATION",
+    },
+    "DETAIL": {
+        "content": {
+            "categories": {"WRONG_TOOL": {"children": ["NOTE"], "name": "Wrong tool"}},
+            "input": "radio",
+        },
+        "isChild": True,
+        "mlTask": "CLASSIFICATION",
+    },
+    "NOTE": {"content": {"input": "textField"}, "isChild": True, "mlTask": "TRANSCRIPTION"},
+    "VERDICT": {
+        "content": {"categories": {"NO": {"children": ["WHY"], "name": "No"}}, "input": "radio"},
+        "level": JobLevel.CONVERSATION,
+        "mlTask": "CLASSIFICATION",
+    },
+    "WHY": {"content": {"input": "textField"}, "isChild": True, "mlTask": "TRANSCRIPTION"},
+}
+
+llm_static_sub_job_chat_items = [
+    {"id": "prompt", "externalId": "prompt-ext", "role": "USER"},
+    {"id": "step", "externalId": "step-ext", "role": "ASSISTANT"},
+]
+
+llm_static_sub_job_annotations = [
+    {
+        "id": "error-answer",
+        "job": "ERROR",
+        "path": [],
+        "annotationValue": {"categories": ["LEVEL_2"]},
+        "chatItemId": "step",
+    },
+    {
+        "id": "detail-answer",
+        "job": "DETAIL",
+        "path": [["error-answer", "LEVEL_2"]],
+        "annotationValue": {"categories": ["WRONG_TOOL"]},
+        "chatItemId": "step",
+    },
+    {
+        "id": "note-answer",
+        "job": "NOTE",
+        "path": [["error-answer", "LEVEL_2"], ["detail-answer", "WRONG_TOOL"]],
+        "annotationValue": {"text": "Called get_rate instead of get_fees"},
+        "chatItemId": "step",
+    },
+    {
+        "id": "verdict-answer",
+        "job": "VERDICT",
+        "path": [],
+        "annotationValue": {"categories": ["NO"]},
+        "chatItemId": None,
+    },
+    {
+        "id": "why-answer",
+        "job": "WHY",
+        "path": [["verdict-answer", "NO"]],
+        "annotationValue": {"text": "The fees are wrong"},
+        "chatItemId": None,
+    },
+]
+
+llm_static_sub_job_expected_result = {
+    JobLevel.COMPLETION: {
+        "ERROR": {
+            "step-ext": {
+                "categories": ["LEVEL_2"],
+                "children": {
+                    "DETAIL": {
+                        "categories": ["WRONG_TOOL"],
+                        "children": {"NOTE": {"text": "Called get_rate instead of get_fees"}},
+                    }
+                },
+            }
+        }
+    },
+    JobLevel.CONVERSATION: {
+        "VERDICT": {"categories": ["NO"], "children": {"WHY": {"text": "The fees are wrong"}}}
+    },
+    JobLevel.ROUND: {},
+}
