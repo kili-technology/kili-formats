@@ -1,5 +1,4 @@
 import json
-from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Optional, Union, cast
 
@@ -71,18 +70,24 @@ def _with_sub_jobs(annotation: Dict, annotations: List[Dict], jobs: Dict) -> Dic
     A sub-job's answer names its parent's id and category in the last entry of its path. It is kept while
     the interface has its job and the parent picks that category.
 
-    `children` holds one answer per sub-job. When several picked categories open the same one,
-    `childrenByCategory` also gives the answers under each: `children` alone would not say which.
+    `children` holds one answer per sub-job. When another picked category opens the same one, or it is
+    answered under several, `childrenByCategory` also gives the answers under each: `children` alone
+    would not say which.
     """
     picked = (annotation.get("annotationValue") or {}).get("categories") or []
-    categories = (jobs.get(annotation.get("job")) or {}).get("content", {}).get("categories") or {}
-    opened = Counter(
-        job for pick in picked for job in (categories.get(pick) or {}).get("children") or []
-    )
+    content = (jobs.get(annotation.get("job")) or {}).get("content") or {}
+    categories = content.get("categories") or {}
 
     def is_under_pick(child: Dict) -> bool:
         entry = child["path"][-1]
         return entry[0] == annotation.get("id") and entry[-1] in picked
+
+    def is_opened_by_another(job: str, opening: str) -> bool:
+        return any(
+            job in ((categories.get(pick) or {}).get("children") or [])
+            for pick in picked
+            if pick != opening
+        )
 
     answers = [
         (child["path"][-1][-1], child["job"], _with_sub_jobs(child, annotations, jobs))
@@ -93,7 +98,9 @@ def _with_sub_jobs(annotation: Dict, annotations: List[Dict], jobs: Dict) -> Dic
         return annotation
     children = {job: child["annotationValue"] for _, job, child in answers}
     nested: Dict[str, Dict] = {"children": children}
-    if len(answers) > len(children) or any(opened[job] > 1 for job in children):
+    if len(answers) > len(children) or any(
+        is_opened_by_another(job, opening) for opening, job, _ in answers
+    ):
         nested["childrenByCategory"] = {
             category: {
                 job: child["annotationValue"]

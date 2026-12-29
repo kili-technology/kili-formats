@@ -375,6 +375,79 @@ def test_convert_from_kili_to_llm_static_format_keeps_only_children_while_no_sub
     }
 
 
+def test_convert_from_kili_to_llm_static_format_says_the_pick_of_a_sub_job_moved_to_another_since():
+    """The answer it was given under no longer opens the sub-job, another picked one does."""
+
+    jobs = _multiple_choice_jobs()
+    jobs["JOB"]["content"]["categories"]["FACT"]["children"] = []
+    answers = [
+        _picks("issues", "JOB", ["FACT", "TONE"]),
+        _picks("why", "WHY", ["SHORT"], [("issues", "FACT")]),
+    ]
+
+    formatted_label = convert_from_kili_to_llm_static_or_dynamic_format(
+        answers, STALE_CHAT_ITEMS, jobs
+    )
+
+    assert formatted_label["completion"]["JOB"]["reply-a"] == {
+        "categories": ["FACT", "TONE"],
+        "children": {"WHY": {"categories": ["SHORT"]}},
+        "childrenByCategory": {"FACT": {"WHY": {"categories": ["SHORT"]}}},
+    }
+
+
+def test_convert_from_kili_to_llm_static_format_keeps_each_answer_of_a_sub_job_no_pick_opens_now():
+    """Answered under two picked answers, neither of which opens it since: no answer is lost."""
+
+    jobs = _multiple_choice_jobs()
+    jobs["JOB"]["content"]["categories"] = {}
+    answers = [
+        _picks("issues", "JOB", ["FACT", "TONE"]),
+        _picks("why-fact", "WHY", ["SHORT"], [("issues", "FACT")]),
+        _picks("why-tone", "WHY", ["RUDE"], [("issues", "TONE")]),
+    ]
+
+    formatted_label = convert_from_kili_to_llm_static_or_dynamic_format(
+        answers, STALE_CHAT_ITEMS, jobs
+    )
+
+    assert formatted_label["completion"]["JOB"]["reply-a"]["childrenByCategory"] == {
+        "FACT": {"WHY": {"categories": ["SHORT"]}},
+        "TONE": {"WHY": {"categories": ["RUDE"]}},
+    }
+
+
+def test_convert_from_kili_to_llm_static_format_keeps_only_children_while_a_shared_sub_job_is_unanswered():
+    """Two picked answers open "Why?", but only "Where?", which one of them opens, is answered."""
+
+    answers = [
+        _picks("issues", "JOB", ["FACT", "TONE"]),
+        _picks("where", "WHERE", ["TOP"], [("issues", "FACT")]),
+    ]
+
+    formatted_label = convert_from_kili_to_llm_static_or_dynamic_format(
+        answers, STALE_CHAT_ITEMS, _multiple_choice_jobs()
+    )
+
+    assert formatted_label["completion"]["JOB"]["reply-a"] == {
+        "categories": ["FACT", "TONE"],
+        "children": {"WHERE": {"categories": ["TOP"]}},
+    }
+
+
+def test_convert_from_kili_to_llm_static_format_reads_a_null_content_as_none():
+    """A transcription job can be saved with a null content: its answer exports all the same."""
+
+    jobs = {"JOB": {"mlTask": "TRANSCRIPTION", "level": "conversation", "content": None}}
+    answer = {**_answer_at("conversation"), "annotationValue": {"text": "hi"}}
+
+    formatted_label = convert_from_kili_to_llm_static_or_dynamic_format(
+        [answer], STALE_CHAT_ITEMS, jobs
+    )
+
+    assert formatted_label["conversation"] == {"JOB": {"text": "hi"}}
+
+
 @pytest.mark.parametrize("level", ["completion", "conversation", "round", None])
 def test_convert_from_kili_to_llm_static_format_exports_a_comparison_per_round_whatever_its_level(
     level,
